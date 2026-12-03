@@ -1,9 +1,8 @@
-<<<<<<< HEAD
 .Rproj.user
 .Rhistory
 .RData
 .Ruserdata
-=======
+
 # History files
 .Rhistory
 .Rapp.history
@@ -46,9 +45,6 @@ vignettes/*.pdf
 .Renviron
 .env
 
-# pkgdown site
-docs/
-
 # translation temp files
 po/*~
 
@@ -59,4 +55,3 @@ rsconnect/
 src/*.o
 src/*.so
 src/*.dll
->>>>>>> c0257651267889bfba9b1fd0c81d1ef5779046eb
