@@ -215,6 +215,5 @@ data_analysis <- function(data, output_path = OUTPUT_PATH) {
     stats_boxplot_type = stats_by_type(data, output_path)
   )
 
-  print(results$typing_table)
   invisible(results)
 }

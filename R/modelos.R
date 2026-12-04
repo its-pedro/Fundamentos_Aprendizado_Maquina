@@ -1,0 +1,233 @@
+if (!requireNamespace("xgboost", quietly = TRUE)) install.packages("xgboost")
+
+# Retorna acurácia, F1 macro, recall macro e matriz (linhas = real; colunas = previsto).
+# Classes sem exemplos reais nem previsões não entram na média do F1.
+# Recall macro considera apenas classes com exemplos reais no conjunto avaliado.
+classification_metrics <- function(actual, predicted) {
+  if (length(actual) == 0L || length(actual) != length(predicted) ||
+      anyNA(actual) || anyNA(predicted)) {
+    stop("Os alvos e as previsões devem ter o mesmo tamanho, sem NA.")
+  }
+  classes <- sort(unique(c(as.character(actual), as.character(predicted))))
+  confusion <- table(
+    Real = factor(actual, levels = classes),
+    Previsto = factor(predicted, levels = classes)
+  )
+  tp <- diag(confusion)
+  # 2 TP / (2 TP + FP + FN); equivale a 2 TP / (total real + total previsto).
+  f1 <- 2 * tp / (rowSums(confusion) + colSums(confusion))
+  support <- rowSums(confusion)
+  recall <- tp[support > 0] / support[support > 0]
+  list(
+    accuracy = sum(tp) / sum(confusion),
+    f1_macro = mean(f1),
+    recall_macro = mean(recall),
+    confusion_matrix = confusion
+  )
+}
+
+# Exibe as métricas de um resultado com o campo metrics, identificando modelo
+# e conjunto. Retorna a tabela invisivelmente para permitir reunir comparações.
+print_model_metrics <- function(result, model_name, dataset_name) {
+  summary <- data.frame(
+    Modelo = model_name,
+    Conjunto = dataset_name,
+    Accuracy = result$metrics$accuracy,
+    F1_macro = result$metrics$f1_macro,
+    Recall_macro = result$metrics$recall_macro
+  )
+  print(summary, row.names = FALSE)
+  invisible(summary)
+}
+
+# Treina XGBoost multiclasse apenas em train e avalia uma configuração em val.
+# Recebe apenas os atributos numéricos selecionados e o alvo Typing.
+# Retorna modelo, previsões, métricas, classes, preditores e hiperparâmetros.
+# O conjunto de teste não participa desta função.
+gradient_boosting <- function(train, val, n_tree = N_TREE, depth = DEPTH,
+                              lr = LR, seed = 67L, early_stopping_rounds = NULL) {
+  if (!is.data.frame(train) || !is.data.frame(val) ||
+      !"Typing" %in% names(train) || !"Typing" %in% names(val) ||
+      nrow(train) == 0L || nrow(val) == 0L) {
+    stop("train e val devem ser data frames não vazios com o alvo Typing.")
+  }
+  valid_integer <- function(x) {
+    is.numeric(x) && length(x) == 1L && is.finite(x) && x >= 1 && x == floor(x)
+  }
+  if (!valid_integer(n_tree) || !valid_integer(depth) ||
+      !is.numeric(lr) || length(lr) != 1L || !is.finite(lr) || lr <= 0 || lr > 1) {
+    stop("n_tree e depth devem ser inteiros positivos; lr deve estar entre 0 e 1.")
+  }
+  if (!is.null(early_stopping_rounds) && !valid_integer(early_stopping_rounds)) {
+    stop("early_stopping_rounds deve ser NULL ou um inteiro positivo.")
+  }
+  predictors <- setdiff(names(train), "Typing")
+  if (length(predictors) == 0L || !all(predictors %in% names(val)) ||
+      !all(vapply(train[predictors], is.numeric, logical(1))) ||
+      !all(vapply(val[predictors], is.numeric, logical(1)))) {
+    stop("Selecione os mesmos atributos numéricos em train e val antes de treinar.")
+  }
+  if (anyNA(train$Typing) || anyNA(val$Typing)) {
+    stop("Typing não pode conter valores ausentes.")
+  }
+  classes <- sort(unique(as.character(train$Typing)))
+  if (length(classes) < 2L) stop("O treino deve conter pelo menos duas classes.")
+  unseen <- setdiff(as.character(val$Typing), classes)
+  if (length(unseen) > 0L) {
+    stop("Tipos da validação sem exemplos no treino: ", paste(unseen, collapse = ", "))
+  }
+  x_train <- as.matrix(train[predictors])
+  x_val <- as.matrix(val[predictors])
+  if (any(is.infinite(x_train)) || any(is.infinite(x_val))) {
+    stop("Os atributos não podem conter valores infinitos.")
+  }
+  # A interface de baixo nível do XGBoost espera classes de 0 a K - 1.
+  y_train <- match(as.character(train$Typing), classes) - 1L
+  dtrain <- xgboost::xgb.DMatrix(x_train, label = y_train)
+  dval <- xgboost::xgb.DMatrix(
+    x_val, label = match(as.character(val$Typing), classes) - 1L
+  )
+  # Early stopping minimiza a log-loss da validação. Preserva o histórico para
+  # escolher a rodada sem depender do campo best_iteration do pacote.
+  # XGBoost 1.x usa cb.early.stop/watchlist; versões recentes usam
+  # xgb.cb.early.stop/evals. Detecta a interface instalada em vez de presumir.
+  callback_name <- if ("xgb.cb.early.stop" %in% getNamespaceExports("xgboost")) {
+    "xgb.cb.early.stop"
+  } else {
+    "cb.early.stop"
+  }
+  callbacks <- if (is.null(early_stopping_rounds)) list() else list(
+    getExportedValue("xgboost", callback_name)(
+      stopping_rounds = early_stopping_rounds,
+      maximize = FALSE, verbose = FALSE, save_best = FALSE
+    )
+  )
+  set.seed(seed)
+  train_args <- list(
+    params = list(
+      booster = "gbtree", objective = "multi:softmax",
+      num_class = length(classes), max_depth = depth, eta = lr,
+      seed = seed, nthread = 1L, eval_metric = "mlogloss"
+    ),
+    data = dtrain, nrounds = n_tree, verbose = 0, callbacks = callbacks
+  )
+  eval_arg <- if ("evals" %in% names(formals(xgboost::xgb.train))) "evals" else "watchlist"
+  # Com rodadas fixas não monitora o conjunto avaliado durante o treinamento.
+  train_args[[eval_arg]] <- if (is.null(early_stopping_rounds)) list() else list(val = dval)
+  model <- do.call(xgboost::xgb.train, train_args)
+  evaluation_log <- attr(model, "evaluation_log")
+  if (is.null(evaluation_log)) {
+    evaluation_log <- tryCatch(model[["evaluation_log"]], error = function(e) NULL)
+  }
+  best_iteration <- if (is.null(early_stopping_rounds)) n_tree else {
+    metric_name <- names(evaluation_log)[
+      gsub("-", "_", names(evaluation_log), fixed = TRUE) == "val_mlogloss"
+    ]
+    if (length(metric_name) != 1L ||
+        !any(is.finite(evaluation_log[[metric_name]]))) {
+      stop("Histórico val_mlogloss ausente ou inválido no XGBoost. Campos disponíveis: ",
+           paste(names(evaluation_log), collapse = ", "))
+    }
+    losses <- evaluation_log[[metric_name]]
+    losses[!is.finite(losses)] <- Inf
+    as.integer(which.min(losses))
+  }
+  if (!is.null(early_stopping_rounds)) {
+    # Reajusta só no treino com o número escolhido de rodadas. Isso evita
+    # diferenças de índices e de seleção automática de árvores entre versões.
+    train_args$nrounds <- best_iteration
+    train_args$callbacks <- list()
+    train_args[[eval_arg]] <- list()
+    set.seed(seed)
+    model <- do.call(xgboost::xgb.train, train_args)
+  }
+  predicted_id <- as.integer(predict(model, dval))
+  predictions <- factor(classes[predicted_id + 1L], levels = classes)
+
+  list(
+    model = model,
+    predictions = predictions,
+    metrics = classification_metrics(val$Typing, predictions),
+    classes = classes,
+    predictors = predictors,
+    best_iteration = best_iteration,
+    evaluation_log = evaluation_log,
+    hyperparameters = list(n_tree = n_tree, depth = depth, lr = lr, seed = seed,
+                           early_stopping_rounds = early_stopping_rounds)
+  )
+}
+
+# Reajusta a configuração selecionada em treino + validação e avalia no teste.
+# Recebe os três conjuntos ANTES da normalização e best_result da busca.
+# Recalcula a normalização no conjunto combinado; nunca escolhe rodadas pelo teste.
+# Retorna o resultado final, incluindo modelo, métricas e parâmetros de normalização.
+test_gradient_boosting <- function(train, val, test, best_result, seed = 67L) {
+  combined <- rbind(train, val)
+  final_data <- normalize(combined, test[0, , drop = FALSE], test)
+  result <- gradient_boosting(
+    final_data$train, final_data$test,
+    n_tree = best_result$best_iteration,
+    depth = best_result$hyperparameters$depth,
+    lr = best_result$hyperparameters$lr,
+    seed = seed, early_stopping_rounds = NULL
+  )
+  result$normalization_params <- final_data$params
+  result
+}
+
+# Sorteia configurações e escolhe o maior F1 macro de validação.
+# Sorteia lr na escala logarítmica; n_tree é o limite de rodadas de cada tentativa.
+# Early stopping usa log-loss; o ranking entre modelos usa F1 macro e acurácia.
+# Retorna best_result (modelo incluído) e results, ordenada da melhor para a pior.
+random_search_gb <- function(train, val, n_trials = 20L, n_tree = 1500L,
+                             depths = 2:6, lr_range = c(0.01, 0.2),
+                             early_stopping_rounds = 50L, seed = 67L) {
+  if (!is.numeric(n_trials) || length(n_trials) != 1L ||
+      !is.finite(n_trials) || n_trials < 1 || n_trials != floor(n_trials)) {
+    stop("n_trials deve ser um inteiro positivo.")
+  }
+  if (!is.numeric(depths) || length(depths) == 0L ||
+      any(!is.finite(depths)) || any(depths < 1 | depths != floor(depths))) {
+    stop("depths deve conter inteiros positivos.")
+  }
+  if (!is.numeric(lr_range) || length(lr_range) != 2L ||
+      any(!is.finite(lr_range)) || lr_range[1] <= 0 ||
+      lr_range[1] > lr_range[2] || lr_range[2] > 1) {
+    stop("lr_range deve conter os limites mínimo e máximo entre 0 e 1.")
+  }
+  # Sorteia tudo antes de treinar, pois cada treinamento redefine a semente.
+  set.seed(seed)
+  candidates <- data.frame(
+    trial = seq_len(n_trials),
+    depth = depths[sample.int(length(depths), n_trials, replace = TRUE)],
+    lr = exp(runif(n_trials, log(lr_range[1]), log(lr_range[2])))
+  )
+  results <- vector("list", n_trials)
+  best_result <- NULL
+  best_trial <- NULL
+  for (i in seq_len(n_trials)) {
+    result <- gradient_boosting(
+      train, val, n_tree = n_tree, depth = candidates$depth[i],
+      lr = candidates$lr[i], seed = seed,
+      early_stopping_rounds = early_stopping_rounds
+    )
+    results[[i]] <- data.frame(
+      candidates[i, ], max_rounds = n_tree, best_iteration = result$best_iteration,
+      accuracy = result$metrics$accuracy, f1_macro = result$metrics$f1_macro,
+      recall_macro = result$metrics$recall_macro
+    )
+    if (is.null(best_result) || result$metrics$f1_macro > best_result$metrics$f1_macro ||
+        (result$metrics$f1_macro == best_result$metrics$f1_macro &&
+         result$metrics$accuracy > best_result$metrics$accuracy)) {
+      best_result <- result
+      best_trial <- i
+    }
+    message(sprintf("Gradient Boosting - Tentativa %d/%d: depth=%d, lr=%.4f, F1 macro=%.4f",
+                    i, n_trials, candidates$depth[i], candidates$lr[i], result$metrics$f1_macro))
+  }
+  results <- do.call(rbind, results)
+  results <- results[order(-results$f1_macro, -results$accuracy, results$trial), ]
+  rownames(results) <- NULL
+  list(best_result = best_result, best_trial = best_trial, results = results)
+}
+
