@@ -55,3 +55,6 @@ rsconnect/
 src/*.o
 src/*.so
 src/*.dll
+
+# Generated analysis outputs
+/outputs/

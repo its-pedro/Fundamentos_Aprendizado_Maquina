@@ -1,6 +1,14 @@
-install.packages(c("readr"))
+source("R/dados.R")
+source("R/exploracao.R")
 
-library(readr)
+SEED = 67
 
-dados_brutos <-read.csv("data-raw/all_pokemon_data.csv")
-dim(dados_brutos)
+PATH_DATA = "data-raw/all_pokemon_data.csv"
+
+data = load_data(PATH_DATA)
+
+data_analysis(data)
+
+# TODO - Separar os dados em conjuntos de treino, val e teste
+
+# TODO - Aplicar os algoritmos de aprendizado de maquina
