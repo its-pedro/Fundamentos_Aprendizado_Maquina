@@ -41,6 +41,95 @@ print_model_metrics <- function(result, model_name, dataset_name) {
   invisible(summary)
 }
 
+# Calcula ROC one-vs-rest por classe a partir de probabilidades nomeadas.
+# Empates usam o mesmo limiar; a AUC usa integração trapezoidal.
+# Classes sem positivos ou negativos recebem AUC = NA e não geram curva.
+classification_roc <- function(actual, probabilities) {
+  probabilities <- as.matrix(probabilities)
+  classes <- colnames(probabilities)
+  if (!is.numeric(probabilities) || nrow(probabilities) != length(actual) ||
+      length(actual) == 0L || anyNA(actual) || is.null(classes) ||
+      anyNA(classes) || any(classes == "") || anyDuplicated(classes) ||
+      !all(as.character(actual) %in% classes) ||
+      any(!is.finite(probabilities)) || any(probabilities < 0 | probabilities > 1) ||
+      any(abs(rowSums(probabilities) - 1) > 1e-5)) {
+    stop("Forneça alvos válidos e uma matriz de probabilidades com uma coluna nomeada por classe e soma 1 por linha.")
+  }
+  curves <- setNames(vector("list", length(classes)), classes)
+  auc_table <- data.frame(Typing = classes, Positives = 0L, Negatives = 0L,
+                          AUC = NA_real_, Status = "ok")
+  for (i in seq_along(classes)) {
+    positive <- as.character(actual) == classes[i]
+    n_positive <- sum(positive)
+    n_negative <- length(actual) - n_positive
+    auc_table$Positives[i] <- n_positive
+    auc_table$Negatives[i] <- n_negative
+    if (n_positive == 0L || n_negative == 0L) {
+      auc_table$Status[i] <- "sem positivos ou negativos"
+      next
+    }
+    scores <- probabilities[, i]
+    order_id <- order(scores, decreasing = TRUE)
+    sorted_positive <- positive[order_id]
+    # Avalia apenas o fim de cada grupo de probabilidades empatadas.
+    endpoints <- cumsum(rle(scores[order_id])$lengths)
+    tpr <- c(0, cumsum(sorted_positive)[endpoints] / n_positive)
+    fpr <- c(0, cumsum(!sorted_positive)[endpoints] / n_negative)
+    curves[[i]] <- data.frame(FPR = fpr, TPR = tpr)
+    auc_table$AUC[i] <- sum(diff(fpr) * (head(tpr, -1) + tail(tpr, -1)) / 2)
+  }
+  valid_auc <- auc_table$AUC[!is.na(auc_table$AUC)]
+  list(curves = curves, auc_table = auc_table,
+       auc_macro = if (length(valid_auc)) mean(valid_auc) else NA_real_)
+}
+
+# Salva ROC por tipo (one-vs-rest) em um PNG e AUCs em CSV, sem pacotes extras.
+# Recebe result do modelo e os alvos na mesma ordem das previsões.
+# model_id identifica os arquivos; model_name e dataset_name identificam a figura.
+# Retorna curvas, tabela de AUCs, AUC macro das classes válidas e caminhos.
+save_model_roc <- function(result, actual, model_name, model_id,
+                            dataset_name = "Teste", output_path = OUTPUT_PATH) {
+  if (!is.character(model_id) || length(model_id) != 1L || is.na(model_id) ||
+      !grepl("^[A-Za-z0-9_-]+$", model_id)) {
+    stop("model_id deve conter apenas letras, números, hífen ou sublinhado.")
+  }
+  roc <- classification_roc(actual, result$probabilities)
+  create_output_dir(output_path)
+  dataset_id <- gsub("[^a-z0-9_-]", "_", tolower(dataset_name))
+  stem <- paste(model_id, dataset_id, sep = "_")
+  png_path <- file.path(output_path, paste0("roc_", stem, ".png"))
+
+  grDevices::png(png_path, width = 2200, height = 1400, res = 180)
+  on.exit(grDevices::dev.off(), add = TRUE)
+  graphics::par(mar = c(5, 5, 4, 17))
+  graphics::plot(c(0, 1), c(0, 1), type = "n", xlim = c(0, 1), ylim = c(0, 1),
+                 xaxs = "i", yaxs = "i", xlab = "Taxa de falsos positivos",
+                 ylab = "Recall (taxa de verdadeiros positivos)",
+                 main = paste("ROC one-vs-rest -", model_name, "-", dataset_name))
+  graphics::grid()
+  graphics::abline(a = 0, b = 1, lty = 2, col = "gray60")
+  valid <- which(!is.na(roc$auc_table$AUC))
+  paired <- grDevices::palette.colors(12L, palette = "Paired")
+  # Interpola a paleta para comportar mais de 12 tipos sem repetir cores.
+  colors <- grDevices::colorRampPalette(paired)(max(1L, length(valid)))
+  for (j in seq_along(valid)) {
+    curve <- roc$curves[[valid[j]]]
+    graphics::lines(curve$FPR, curve$TPR, col = colors[j], lwd = 2)
+  }
+  if (length(valid)) {
+    graphics::legend(x = 1.04, y = 1, xjust = 0, yjust = 1,
+                     xpd = NA, bty = "n", cex = 0.75,
+                     legend = sprintf("%s (AUC %.3f)", roc$auc_table$Typing[valid],
+                                      roc$auc_table$AUC[valid]),
+                     col = colors[seq_along(valid)], lwd = 2)
+  }
+  graphics::mtext(sprintf("AUC macro (classes validas): %.3f", roc$auc_macro), side = 3, cex = 0.8)
+  skipped <- roc$auc_table$Typing[is.na(roc$auc_table$AUC)]
+  if (length(skipped)) message("ROC indisponível para: ", paste(skipped, collapse = ", "))
+  roc$files <- c(png = png_path)
+  invisible(roc)
+}
+
 # Treina Random Forest com ranger apenas em train e avalia em val.
 # Recebe atributos numéricos e Typing; n_tree é o número de árvores, mtry é o
 # número de atributos candidatos por divisão e min_node_size controla o tamanho
@@ -89,16 +178,18 @@ random_forest <- function(train, val, n_tree = 500L, mtry = NULL,
   model <- ranger::ranger(
     x = train[predictors], y = factor(train$Typing, levels = classes),
     num.trees = n_tree, mtry = mtry, min.node.size = min_node_size,
-    probability = FALSE, splitrule = "gini", write.forest = TRUE,
+    probability = TRUE, splitrule = "gini", write.forest = TRUE,
     seed = seed, num.threads = 1L
   )
-  predictions <- predict(
+  probabilities <- predict(
     model, data = val[predictors], seed = seed, num.threads = 1L
   )$predictions
-  predictions <- factor(predictions, levels = classes)
+  probabilities <- as.matrix(probabilities)[, classes, drop = FALSE]
+  predictions <- factor(classes[max.col(probabilities, ties.method = "first")], levels = classes)
   list(
     model = model,
     predictions = predictions,
+    probabilities = probabilities,
     metrics = classification_metrics(val$Typing, predictions),
     classes = classes,
     predictors = predictors,
@@ -261,7 +352,7 @@ gradient_boosting <- function(train, val, n_tree = N_TREE, depth = DEPTH,
   set.seed(seed)
   train_args <- list(
     params = list(
-      booster = "gbtree", objective = "multi:softmax",
+      booster = "gbtree", objective = "multi:softprob",
       num_class = length(classes), max_depth = depth, eta = lr,
       seed = seed, nthread = 1L, eval_metric = "mlogloss"
     ),
@@ -297,12 +388,20 @@ gradient_boosting <- function(train, val, n_tree = N_TREE, depth = DEPTH,
     set.seed(seed)
     model <- do.call(xgboost::xgb.train, train_args)
   }
-  predicted_id <- as.integer(predict(model, dval))
-  predictions <- factor(classes[predicted_id + 1L], levels = classes)
+  probabilities <- predict(model, dval)
+  # Versões antigas podem retornar um vetor por linha; as atuais usam matriz.
+  if (is.null(dim(probabilities))) {
+    probabilities <- matrix(probabilities, ncol = length(classes), byrow = TRUE)
+  }
+  probabilities <- as.matrix(probabilities)
+  stopifnot(nrow(probabilities) == nrow(val), ncol(probabilities) == length(classes))
+  colnames(probabilities) <- classes
+  predictions <- factor(classes[max.col(probabilities, ties.method = "first")], levels = classes)
 
   list(
     model = model,
     predictions = predictions,
+    probabilities = probabilities,
     metrics = classification_metrics(val$Typing, predictions),
     classes = classes,
     predictors = predictors,

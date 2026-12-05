@@ -68,6 +68,10 @@ rf_test_result <- test_random_forest(
 )
 print_model_metrics(rf_test_result, "Random forest", "Teste")
 print(rf_test_result$metrics$confusion_matrix)
+rf_roc <- save_model_roc(
+  rf_test_result, test_raw$Typing, "Random forest", "random_forest"
+)
+print(rf_roc$auc_table)
 
 ## TODO - AdaBoost
 
@@ -77,3 +81,7 @@ gb_test_result <- test_gradient_boosting(
 )
 print_model_metrics(gb_test_result, "Gradient boosting", "Teste")
 print(gb_test_result$metrics$confusion_matrix)
+gb_roc <- save_model_roc(
+  gb_test_result, test_raw$Typing, "Gradient boosting", "gradient_boosting"
+)
+print(gb_roc$auc_table)
