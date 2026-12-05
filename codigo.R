@@ -43,9 +43,9 @@ train <- normalized$train
 val <- normalized$val
 test <- normalized$test
 
-# Validacao
+# Treinamento e Validacao
 ## Random Forest
-rf_search <- random_search_rf(train, val, n_trials = 20L, seed = SEED)
+rf_search <- random_search_rf(train, val, n_trials = 20L, seed = SEED, use_class_weights = F)
 print(rf_search$results)
 rf_result <- rf_search$best_result
 print_model_metrics(rf_result, "Random forest", "Validacao")
@@ -54,7 +54,7 @@ print_model_metrics(rf_result, "Random forest", "Validacao")
 
 ## Gradient Boosting
 ### Busca de hiperparâmetros usando apenas treino e validação.
-gb_search <- random_search_gb(train, val, n_trials = 20L, seed = SEED)
+gb_search <- random_search_gb(train, val, n_trials = 20L, seed = SEED, use_class_weights = T)
 print(gb_search$results)
 gb_result <- gb_search$best_result
 print_model_metrics(gb_result, "Gradient boosting", "Validacao")

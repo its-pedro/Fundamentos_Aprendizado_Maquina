@@ -182,13 +182,28 @@ save_model_roc <- function(result, actual, model_name, model_id,
   invisible(roc)
 }
 
+# Calcula pesos N / (K * frequência) apenas para classes presentes em y.
+# Retorna um vetor nomeado; níveis sem observações não geram pesos infinitos.
+class_weights <- function(y) {
+  if (length(y) == 0L || anyNA(y)) {
+    stop("O alvo deve conter observações e não pode ter NA.")
+  }
+  counts <- table(droplevels(factor(y)))
+  weights <- sum(counts) / (length(counts) * counts)
+  setNames(as.numeric(weights), names(counts))
+}
+
 # Treina Random Forest com ranger apenas em train e avalia em val.
+# Com use_class_weights = TRUE, pondera pela frequência inversa em train.
 # Recebe atributos numéricos e Typing; n_tree é o número de árvores, mtry é o
 # número de atributos candidatos por divisão e min_node_size controla o tamanho
 # mínimo do nó para tentar uma divisão (não o tamanho mínimo das folhas).
 # Retorna modelo, previsões de validação, métricas, classes e hiperparâmetros.
 random_forest <- function(train, val, n_tree = 500L, mtry = NULL,
-                          min_node_size = 1L, seed = 67L) {
+                          min_node_size = 1L, seed = 67L, use_class_weights = TRUE) {
+  if (!is.logical(use_class_weights) || length(use_class_weights) != 1L || is.na(use_class_weights)) {
+    stop("use_class_weights deve ser TRUE ou FALSE.")
+  }
   if (!is.data.frame(train) || !is.data.frame(val) ||
       !"Typing" %in% names(train) || !"Typing" %in% names(val) ||
       nrow(train) == 0L || nrow(val) == 0L) {
@@ -226,11 +241,13 @@ random_forest <- function(train, val, n_tree = 500L, mtry = NULL,
     stop("Os atributos devem ser finitos, sem NA, NaN ou Inf.")
   }
 
+  weights <- if (use_class_weights) class_weights(train$Typing) else setNames(rep(1, length(classes)), classes)
   set.seed(seed)
   model <- ranger::ranger(
     x = train[predictors], y = factor(train$Typing, levels = classes),
     num.trees = n_tree, mtry = mtry, min.node.size = min_node_size,
     probability = TRUE, splitrule = "gini", write.forest = TRUE,
+    class.weights = unname(weights[classes]),
     seed = seed, num.threads = 1L
   )
   probabilities <- predict(
@@ -245,8 +262,10 @@ random_forest <- function(train, val, n_tree = 500L, mtry = NULL,
     metrics = classification_metrics(val$Typing, predictions),
     classes = classes,
     predictors = predictors,
+    class_weights = weights[classes],
     hyperparameters = list(n_tree = n_tree, mtry = mtry,
-                           min_node_size = min_node_size, seed = seed)
+                           min_node_size = min_node_size, seed = seed,
+                           use_class_weights = use_class_weights)
   )
 }
 
@@ -256,7 +275,10 @@ random_forest <- function(train, val, n_tree = 500L, mtry = NULL,
 # Retorna best_result, best_trial e results ordenada da melhor para a pior.
 random_search_rf <- function(train, val, n_trials = 20L, n_tree = 500L,
                              mtry_values = NULL, min_node_sizes = c(1L, 3L, 5L, 10L),
-                             seed = 67L) {
+                             seed = 67L, use_class_weights = TRUE) {
+  if (!is.logical(use_class_weights) || length(use_class_weights) != 1L || is.na(use_class_weights)) {
+    stop("use_class_weights deve ser TRUE ou FALSE.")
+  }
   positive_integers <- function(x) {
     is.numeric(x) && length(x) > 0L &&
       all(is.finite(x)) && all(x >= 1 & x == floor(x))
@@ -297,11 +319,13 @@ random_search_rf <- function(train, val, n_trials = 20L, n_tree = 500L,
   for (i in seq_len(n_selected)) {
     result <- random_forest(
       train, val, n_tree = n_tree, mtry = candidates$mtry[i],
-      min_node_size = candidates$min_node_size[i], seed = seed
+      min_node_size = candidates$min_node_size[i], seed = seed,
+      use_class_weights = use_class_weights
     )
     results[[i]] <- data.frame(
       trial = i, n_tree = n_tree, mtry = candidates$mtry[i],
       min_node_size = candidates$min_node_size[i],
+      use_class_weights = use_class_weights,
       accuracy = result$metrics$accuracy, f1_macro = result$metrics$f1_macro,
       recall_macro = result$metrics$recall_macro
     )
@@ -333,7 +357,7 @@ test_random_forest <- function(train, val, test, best_result, seed = 67L) {
     n_tree = best_result$hyperparameters$n_tree,
     mtry = best_result$hyperparameters$mtry,
     min_node_size = best_result$hyperparameters$min_node_size,
-    seed = seed
+    seed = seed, use_class_weights = best_result$hyperparameters$use_class_weights
   )
   result$normalization_params <- final_data$params
   result
@@ -344,7 +368,11 @@ test_random_forest <- function(train, val, test, best_result, seed = 67L) {
 # Retorna modelo, previsões, métricas, classes, preditores e hiperparâmetros.
 # O conjunto de teste não participa desta função.
 gradient_boosting <- function(train, val, n_tree = N_TREE, depth = DEPTH,
-                              lr = LR, seed = 67L, early_stopping_rounds = NULL) {
+                              lr = LR, seed = 67L, early_stopping_rounds = NULL,
+                              use_class_weights = TRUE) {
+  if (!is.logical(use_class_weights) || length(use_class_weights) != 1L || is.na(use_class_weights)) {
+    stop("use_class_weights deve ser TRUE ou FALSE.")
+  }
   if (!is.data.frame(train) || !is.data.frame(val) ||
       !"Typing" %in% names(train) || !"Typing" %in% names(val) ||
       nrow(train) == 0L || nrow(val) == 0L) {
@@ -382,7 +410,10 @@ gradient_boosting <- function(train, val, n_tree = N_TREE, depth = DEPTH,
   }
   # A interface de baixo nível do XGBoost espera classes de 0 a K - 1.
   y_train <- match(as.character(train$Typing), classes) - 1L
-  dtrain <- xgboost::xgb.DMatrix(x_train, label = y_train)
+  # Pesos calculados somente no treino; validação e métricas não são ponderadas.
+  weights <- if (use_class_weights) class_weights(train$Typing) else setNames(rep(1, length(classes)), classes)
+  sample_weights <- unname(weights[as.character(train$Typing)])
+  dtrain <- xgboost::xgb.DMatrix(x_train, label = y_train, weight = sample_weights)
   dval <- xgboost::xgb.DMatrix(
     x_val, label = match(as.character(val$Typing), classes) - 1L
   )
@@ -459,8 +490,10 @@ gradient_boosting <- function(train, val, n_tree = N_TREE, depth = DEPTH,
     predictors = predictors,
     best_iteration = best_iteration,
     evaluation_log = evaluation_log,
+    class_weights = weights[classes],
     hyperparameters = list(n_tree = n_tree, depth = depth, lr = lr, seed = seed,
-                           early_stopping_rounds = early_stopping_rounds)
+                           early_stopping_rounds = early_stopping_rounds,
+                           use_class_weights = use_class_weights)
   )
 }
 
@@ -476,7 +509,8 @@ test_gradient_boosting <- function(train, val, test, best_result, seed = 67L) {
     n_tree = best_result$best_iteration,
     depth = best_result$hyperparameters$depth,
     lr = best_result$hyperparameters$lr,
-    seed = seed, early_stopping_rounds = NULL
+    seed = seed, early_stopping_rounds = NULL,
+    use_class_weights = best_result$hyperparameters$use_class_weights
   )
   result$normalization_params <- final_data$params
   result
@@ -488,7 +522,11 @@ test_gradient_boosting <- function(train, val, test, best_result, seed = 67L) {
 # Retorna best_result (modelo incluído) e results, ordenada da melhor para a pior.
 random_search_gb <- function(train, val, n_trials = 20L, n_tree = 1500L,
                              depths = 2:6, lr_range = c(0.01, 0.2),
-                             early_stopping_rounds = 50L, seed = 67L) {
+                             early_stopping_rounds = 50L, seed = 67L,
+                             use_class_weights = TRUE) {
+  if (!is.logical(use_class_weights) || length(use_class_weights) != 1L || is.na(use_class_weights)) {
+    stop("use_class_weights deve ser TRUE ou FALSE.")
+  }
   if (!is.numeric(n_trials) || length(n_trials) != 1L ||
       !is.finite(n_trials) || n_trials < 1 || n_trials != floor(n_trials)) {
     stop("n_trials deve ser um inteiro positivo.")
@@ -516,10 +554,12 @@ random_search_gb <- function(train, val, n_trials = 20L, n_tree = 1500L,
     result <- gradient_boosting(
       train, val, n_tree = n_tree, depth = candidates$depth[i],
       lr = candidates$lr[i], seed = seed,
-      early_stopping_rounds = early_stopping_rounds
+      early_stopping_rounds = early_stopping_rounds,
+      use_class_weights = use_class_weights
     )
     results[[i]] <- data.frame(
       candidates[i, ], max_rounds = n_tree, best_iteration = result$best_iteration,
+      use_class_weights = use_class_weights,
       accuracy = result$metrics$accuracy, f1_macro = result$metrics$f1_macro,
       recall_macro = result$metrics$recall_macro
     )
