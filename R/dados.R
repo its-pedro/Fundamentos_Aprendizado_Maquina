@@ -1,10 +1,14 @@
 if (!requireNamespace("tidyr", quietly = TRUE)) install.packages("tidyr")
 if (!requireNamespace("dplyr", quietly = TRUE)) install.packages("dplyr")
 
-
 # Le o CSV em path_data e retorna apenas Pokemon na forma Base.
 # Transforma os dois tipos em linhas de Typing, descartando tipos ausentes/vazios.
-load_data <- function(path_data) {
+# Com unique = TRUE, mantém apenas a linha do tipo primário de cada registro.
+# Com unique = FALSE (padrão), mantém uma linha por tipo primário/secundário.
+load_data <- function(path_data, unique = FALSE) {
+  if (!is.logical(unique) || length(unique) != 1L || is.na(unique)) {
+    stop("unique deve ser TRUE ou FALSE.")
+  }
   data <- read.csv(path_data) |>
     tidyr::pivot_longer(
                         cols = c("Primary.Typing", "Secondary.Typing"),
@@ -12,9 +16,13 @@ load_data <- function(path_data) {
                         values_to = "Typing",
                         values_drop_na = T
                         ) |>
-    dplyr::filter(!is.na(Typing), !Typing == "", Form == "Base") |>
+    dplyr::filter(
+      !is.na(Typing), Typing != "", Form == "Base",
+      !unique | Origin.Typing == "Primary.Typing"
+    ) |>
     dplyr::mutate(Typing = factor(Typing))
   
+    
   return(data)
 }
 

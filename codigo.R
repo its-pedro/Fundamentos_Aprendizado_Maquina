@@ -6,7 +6,7 @@ SEED <- 67
 PATH_DATA <- "data-raw/all_pokemon_data.csv"
 GEN_ANALYSIS <- F # T: gerar os graficos
 
-data <- load_data(PATH_DATA)
+data <- load_data(PATH_DATA, unique = T)
 
 if(GEN_ANALYSIS) data_analysis(data)
 
