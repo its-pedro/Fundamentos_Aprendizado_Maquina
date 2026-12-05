@@ -10,7 +10,7 @@ data <- load_data(PATH_DATA, unique = T)
 
 if(GEN_ANALYSIS) data_analysis(data)
 
-splits <- gen_split(data, train_start = 1, val_start = 6, test_start = 8)
+splits <- gen_split(data, train_start = 1, val_start = 8, test_start = 9)
 train <- splits$train
 val <- splits$val
 test <- splits$test
@@ -44,7 +44,12 @@ val <- normalized$val
 test <- normalized$test
 
 # Validacao
-## TODO - Random Forest
+## Random Forest
+rf_search <- random_search_rf(train, val, n_trials = 20L, seed = SEED)
+print(rf_search$results)
+rf_result <- rf_search$best_result
+print_model_metrics(rf_result, "Random forest", "Validacao")
+print(rf_result$metrics$confusion_matrix)
 
 ## TODO - AdaBoost
 
@@ -57,7 +62,12 @@ print_model_metrics(gb_result, "Gradient boosting", "Validacao")
 print(gb_result$metrics$confusion_matrix)
 
 # Avaliação final
-## TODO - Random Forest
+## Random Forest
+rf_test_result <- test_random_forest(
+  train_raw, val_raw, test_raw, best_result = rf_result, seed = SEED
+)
+print_model_metrics(rf_test_result, "Random forest", "Teste")
+print(rf_test_result$metrics$confusion_matrix)
 
 ## TODO - AdaBoost
 

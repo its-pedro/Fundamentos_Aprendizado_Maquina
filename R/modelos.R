@@ -1,4 +1,5 @@
 if (!requireNamespace("xgboost", quietly = TRUE)) install.packages("xgboost")
+if (!requireNamespace("ranger", quietly = TRUE)) install.packages("ranger")
 
 # Retorna acurácia, F1 macro, recall macro e matriz (linhas = real; colunas = previsto).
 # Classes sem exemplos reais nem previsões não entram na média do F1.
@@ -38,6 +39,161 @@ print_model_metrics <- function(result, model_name, dataset_name) {
   )
   print(summary, row.names = FALSE)
   invisible(summary)
+}
+
+# Treina Random Forest com ranger apenas em train e avalia em val.
+# Recebe atributos numéricos e Typing; n_tree é o número de árvores, mtry é o
+# número de atributos candidatos por divisão e min_node_size controla o tamanho
+# mínimo do nó para tentar uma divisão (não o tamanho mínimo das folhas).
+# Retorna modelo, previsões de validação, métricas, classes e hiperparâmetros.
+random_forest <- function(train, val, n_tree = 500L, mtry = NULL,
+                          min_node_size = 1L, seed = 67L) {
+  if (!is.data.frame(train) || !is.data.frame(val) ||
+      !"Typing" %in% names(train) || !"Typing" %in% names(val) ||
+      nrow(train) == 0L || nrow(val) == 0L) {
+    stop("train e val devem ser data frames não vazios com o alvo Typing.")
+  }
+  predictors <- setdiff(names(train), "Typing")
+  if (length(predictors) == 0L || !all(predictors %in% names(val)) ||
+      !all(vapply(train[predictors], is.numeric, logical(1))) ||
+      !all(vapply(val[predictors], is.numeric, logical(1)))) {
+    stop("Selecione os mesmos atributos numéricos em train e val antes de treinar.")
+  }
+  valid_integer <- function(x) {
+    is.numeric(x) && length(x) == 1L && is.finite(x) && x >= 1 && x == floor(x)
+  }
+  if (is.null(mtry)) mtry <- max(1L, floor(sqrt(length(predictors))))
+  if (!valid_integer(n_tree) || !valid_integer(mtry) ||
+      mtry > length(predictors) || !valid_integer(min_node_size)) {
+    stop("n_tree e min_node_size devem ser inteiros positivos; mtry deve estar entre 1 e o número de atributos.")
+  }
+  if (!is.numeric(seed) || length(seed) != 1L || !is.finite(seed) ||
+      seed < 1 || seed > .Machine$integer.max || seed != floor(seed)) {
+    stop("seed deve ser um inteiro positivo válido para set.seed.")
+  }
+  if (anyNA(train$Typing) || anyNA(val$Typing)) {
+    stop("Typing não pode conter valores ausentes.")
+  }
+  classes <- sort(unique(as.character(train$Typing)))
+  if (length(classes) < 2L) stop("O treino deve conter pelo menos duas classes.")
+  unseen <- setdiff(as.character(val$Typing), classes)
+  if (length(unseen) > 0L) {
+    stop("Tipos da validação sem exemplos no treino: ", paste(unseen, collapse = ", "))
+  }
+  if (any(!is.finite(as.matrix(train[predictors]))) ||
+      any(!is.finite(as.matrix(val[predictors])))) {
+    stop("Os atributos devem ser finitos, sem NA, NaN ou Inf.")
+  }
+
+  set.seed(seed)
+  model <- ranger::ranger(
+    x = train[predictors], y = factor(train$Typing, levels = classes),
+    num.trees = n_tree, mtry = mtry, min.node.size = min_node_size,
+    probability = FALSE, splitrule = "gini", write.forest = TRUE,
+    seed = seed, num.threads = 1L
+  )
+  predictions <- predict(
+    model, data = val[predictors], seed = seed, num.threads = 1L
+  )$predictions
+  predictions <- factor(predictions, levels = classes)
+  list(
+    model = model,
+    predictions = predictions,
+    metrics = classification_metrics(val$Typing, predictions),
+    classes = classes,
+    predictors = predictors,
+    hyperparameters = list(n_tree = n_tree, mtry = mtry,
+                           min_node_size = min_node_size, seed = seed)
+  )
+}
+
+# Busca aleatória de mtry e min_node_size, mantendo n_tree árvores por tentativa.
+# Sorteia combinações sem repetição; se n_trials exceder o espaço, testa todas.
+# Usa só treino/validação e escolhe por F1 macro, com acurácia como desempate.
+# Retorna best_result, best_trial e results ordenada da melhor para a pior.
+random_search_rf <- function(train, val, n_trials = 20L, n_tree = 500L,
+                             mtry_values = NULL, min_node_sizes = c(1L, 3L, 5L, 10L),
+                             seed = 67L) {
+  positive_integers <- function(x) {
+    is.numeric(x) && length(x) > 0L &&
+      all(is.finite(x)) && all(x >= 1 & x == floor(x))
+  }
+  if (!positive_integers(n_trials) || length(n_trials) != 1L ||
+      !positive_integers(n_tree) || length(n_tree) != 1L) {
+    stop("n_trials e n_tree devem ser inteiros positivos.")
+  }
+  if (!positive_integers(seed) || length(seed) != 1L || seed > .Machine$integer.max) {
+    stop("seed deve ser um inteiro positivo válido para set.seed.")
+  }
+  if (!is.data.frame(train) || !"Typing" %in% names(train)) {
+    stop("train deve ser um data frame com o alvo Typing.")
+  }
+  n_predictors <- length(setdiff(names(train), "Typing"))
+  if (n_predictors == 0L) stop("O treino deve conter atributos preditores.")
+  if (is.null(mtry_values)) mtry_values <- seq_len(n_predictors)
+  if (!positive_integers(mtry_values) || any(mtry_values > n_predictors)) {
+    stop("mtry_values deve conter inteiros de 1 ao número de atributos.")
+  }
+  if (!positive_integers(min_node_sizes)) {
+    stop("min_node_sizes deve conter inteiros positivos.")
+  }
+  space <- expand.grid(
+    mtry = unique(mtry_values), min_node_size = unique(min_node_sizes)
+  )
+  n_selected <- min(n_trials, nrow(space))
+  if (n_selected < n_trials) {
+    message("O espaço contém ", n_selected, " combinações; todas serão avaliadas.")
+  }
+  # Sorteia antes do treinamento, pois random_forest redefine a semente.
+  set.seed(seed)
+  candidates <- space[sample.int(nrow(space), n_selected, replace = FALSE), , drop = FALSE]
+  candidates$trial <- seq_len(n_selected)
+  results <- vector("list", n_selected)
+  best_result <- NULL
+  best_trial <- NULL
+  for (i in seq_len(n_selected)) {
+    result <- random_forest(
+      train, val, n_tree = n_tree, mtry = candidates$mtry[i],
+      min_node_size = candidates$min_node_size[i], seed = seed
+    )
+    results[[i]] <- data.frame(
+      trial = i, n_tree = n_tree, mtry = candidates$mtry[i],
+      min_node_size = candidates$min_node_size[i],
+      accuracy = result$metrics$accuracy, f1_macro = result$metrics$f1_macro,
+      recall_macro = result$metrics$recall_macro
+    )
+    if (is.null(best_result) || result$metrics$f1_macro > best_result$metrics$f1_macro ||
+        (result$metrics$f1_macro == best_result$metrics$f1_macro &&
+         result$metrics$accuracy > best_result$metrics$accuracy)) {
+      best_result <- result
+      best_trial <- i
+    }
+    message(sprintf("Random Forest - Tentativa %d/%d: mtry=%d, min_node_size=%d, F1 macro=%.4f",
+                    i, n_selected, candidates$mtry[i], candidates$min_node_size[i],
+                    result$metrics$f1_macro))
+  }
+  results <- do.call(rbind, results)
+  results <- results[order(-results$f1_macro, -results$accuracy, results$trial), ]
+  rownames(results) <- NULL
+  list(best_result = best_result, best_trial = best_trial, results = results)
+}
+
+# Reajusta Random Forest em treino + validação e avalia no teste.
+# Recebe dados antes da normalização e best_result de random_search_rf.
+# Usa os hiperparâmetros já escolhidos, sem fazer nova busca no teste.
+# Retorna modelo, previsões, métricas e parâmetros da normalização final.
+test_random_forest <- function(train, val, test, best_result, seed = 67L) {
+  combined <- rbind(train, val)
+  final_data <- normalize(combined, test[0, , drop = FALSE], test)
+  result <- random_forest(
+    final_data$train, final_data$test,
+    n_tree = best_result$hyperparameters$n_tree,
+    mtry = best_result$hyperparameters$mtry,
+    min_node_size = best_result$hyperparameters$min_node_size,
+    seed = seed
+  )
+  result$normalization_params <- final_data$params
+  result
 }
 
 # Treina XGBoost multiclasse apenas em train e avalia uma configuração em val.
