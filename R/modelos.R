@@ -150,6 +150,8 @@ save_model_roc <- function(result, actual, model_name, model_id,
   dataset_id <- gsub("[^a-z0-9_-]", "_", tolower(dataset_name))
   stem <- paste(model_id, dataset_id, sep = "_")
   png_path <- file.path(output_path, paste0("roc_", stem, ".png"))
+  csv_path <- file.path(output_path, paste0("auc_", stem, ".csv"))
+  utils::write.csv(roc$auc_table, csv_path, row.names = FALSE)
 
   grDevices::png(png_path, width = 2200, height = 1400, res = 180)
   on.exit(grDevices::dev.off(), add = TRUE)
@@ -178,7 +180,7 @@ save_model_roc <- function(result, actual, model_name, model_id,
   graphics::mtext(sprintf("AUC macro (classes validas): %.3f", roc$auc_macro), side = 3, cex = 0.8)
   skipped <- roc$auc_table$Typing[is.na(roc$auc_table$AUC)]
   if (length(skipped)) message("ROC indisponível para: ", paste(skipped, collapse = ", "))
-  roc$files <- c(png = png_path)
+  roc$files <- c(png = png_path, csv = csv_path)
   invisible(roc)
 }
 
