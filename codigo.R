@@ -49,7 +49,6 @@ rf_search <- random_search_rf(train, val, n_trials = 20L, seed = SEED)
 print(rf_search$results)
 rf_result <- rf_search$best_result
 print_model_metrics(rf_result, "Random forest", "Validacao")
-print(rf_result$metrics$confusion_matrix)
 
 ## TODO - AdaBoost
 
@@ -59,7 +58,6 @@ gb_search <- random_search_gb(train, val, n_trials = 20L, seed = SEED)
 print(gb_search$results)
 gb_result <- gb_search$best_result
 print_model_metrics(gb_result, "Gradient boosting", "Validacao")
-print(gb_result$metrics$confusion_matrix)
 
 # Avaliação final
 ## Random Forest
@@ -67,7 +65,7 @@ rf_test_result <- test_random_forest(
   train_raw, val_raw, test_raw, best_result = rf_result, seed = SEED
 )
 print_model_metrics(rf_test_result, "Random forest", "Teste")
-print(rf_test_result$metrics$confusion_matrix)
+save_confusion_heatmap(rf_test_result, "Random forest", "random_forest")
 rf_roc <- save_model_roc(
   rf_test_result, test_raw$Typing, "Random forest", "random_forest"
 )
@@ -80,7 +78,7 @@ gb_test_result <- test_gradient_boosting(
   train_raw, val_raw, test_raw, best_result = gb_result, seed = SEED
 )
 print_model_metrics(gb_test_result, "Gradient boosting", "Teste")
-print(gb_test_result$metrics$confusion_matrix)
+save_confusion_heatmap(gb_test_result, "Gradient boosting", "gradient_boosting")
 gb_roc <- save_model_roc(
   gb_test_result, test_raw$Typing, "Gradient boosting", "gradient_boosting"
 )

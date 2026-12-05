@@ -41,6 +41,58 @@ print_model_metrics <- function(result, model_name, dataset_name) {
   invisible(summary)
 }
 
+# Salva a matriz de confusão como heatmap de contagens absolutas.
+# Linhas representam o tipo real e colunas o previsto; retorna o caminho do PNG.
+save_confusion_heatmap <- function(result, model_name, model_id,
+                                    dataset_name = "Teste", output_path = OUTPUT_PATH) {
+  confusion <- as.matrix(result$metrics$confusion_matrix)
+  if (!is.numeric(confusion) || length(dim(confusion)) != 2L ||
+      any(dim(confusion) == 0L) || any(!is.finite(confusion)) ||
+      any(confusion < 0) || is.null(rownames(confusion)) || is.null(colnames(confusion))) {
+    stop("O resultado deve conter uma matriz de confusão numérica com nomes nas linhas e colunas.")
+  }
+  if (!is.character(model_id) || length(model_id) != 1L || is.na(model_id) ||
+      !grepl("^[A-Za-z0-9_-]+$", model_id)) {
+    stop("model_id deve conter apenas letras, números, hífen ou sublinhado.")
+  }
+  create_output_dir(output_path)
+  dataset_id <- gsub("[^a-z0-9_-]", "_", tolower(dataset_name))
+  filename <- file.path(output_path, paste0("confusion_", model_id, "_", dataset_id, ".png"))
+  rows <- nrow(confusion)
+  cols <- ncol(confusion)
+  maximum <- max(1, confusion)
+  colors <- grDevices::colorRampPalette(c("#FFFFFF", "#08306B"))(100)
+  grDevices::png(filename, width = 2200, height = 1900, res = 180)
+  on.exit(grDevices::dev.off(), add = TRUE)
+  graphics::layout(matrix(1:2, nrow = 1), widths = c(6, 1))
+  graphics::par(mar = c(8, 8, 4, 1))
+  graphics::image(
+    x = seq_len(cols), y = seq_len(rows), z = t(confusion[rows:1, , drop = FALSE]),
+    col = colors, zlim = c(0, maximum), axes = FALSE, xlab = "", ylab = "",
+    main = paste("Matriz de confusao -", model_name, "-", dataset_name)
+  )
+  graphics::axis(1, at = seq_len(cols), labels = colnames(confusion), las = 2, cex.axis = 0.8)
+  graphics::axis(2, at = seq_len(rows), labels = rev(rownames(confusion)), las = 2, cex.axis = 0.8)
+  graphics::mtext("Tipo previsto", side = 1, line = 6)
+  graphics::mtext("Tipo real", side = 2, line = 6)
+  for (i in seq_len(rows)) {
+    for (j in seq_len(cols)) {
+      graphics::text(j, rows - i + 1L, labels = confusion[i, j],
+                     col = if (confusion[i, j] > maximum / 2) "white" else "black",
+                     cex = min(1, 12 / max(rows, cols)))
+    }
+  }
+  graphics::par(mar = c(8, 1, 4, 4))
+  levels <- seq(0, maximum, length.out = 100)
+  graphics::image(x = 1, y = levels, z = matrix(levels, nrow = 1),
+                  col = colors, zlim = c(0, maximum), axes = FALSE, xlab = "", ylab = "")
+  ticks <- pretty(c(0, maximum))
+  ticks <- ticks[ticks >= 0 & ticks <= maximum & ticks == floor(ticks)]
+  graphics::axis(4, at = ticks, labels = ticks, las = 1)
+  graphics::mtext("Contagem", side = 3, line = 1, cex = 0.8)
+  invisible(filename)
+}
+
 # Calcula ROC one-vs-rest por classe a partir de probabilidades nomeadas.
 # Empates usam o mesmo limiar; a AUC usa integração trapezoidal.
 # Classes sem positivos ou negativos recebem AUC = NA e não geram curva.
