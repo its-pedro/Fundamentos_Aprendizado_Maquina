@@ -1,5 +1,7 @@
 if (!requireNamespace("xgboost", quietly = TRUE)) install.packages("xgboost")
 if (!requireNamespace("ranger", quietly = TRUE)) install.packages("ranger")
+if (!requireNamespace("adabag", quietly = TRUE)) install.packages("adabag")
+if (!requireNamespace("rpart", quietly = TRUE)) install.packages("rpart")
 
 # Retorna acurácia, F1 macro, recall macro e matriz (linhas = real; colunas = previsto).
 # Classes sem exemplos reais nem previsões não entram na média do F1.
@@ -195,6 +197,10 @@ class_weights <- function(y) {
   setNames(as.numeric(weights), names(counts))
 }
 
+##############################################################
+#                       RANDOM FOREST
+##############################################################
+
 # Treina Random Forest com ranger apenas em train e avalia em val.
 # Com use_class_weights = TRUE, pondera pela frequência inversa em train.
 # Recebe atributos numéricos e Typing; n_tree é o número de árvores, mtry é o
@@ -364,6 +370,10 @@ test_random_forest <- function(train, val, test, best_result, seed = 67L) {
   result$normalization_params <- final_data$params
   result
 }
+
+##############################################################
+#                     GRADIENT BOOSTING
+##############################################################
 
 # Treina XGBoost multiclasse apenas em train e avalia uma configuração em val.
 # Recebe apenas os atributos numéricos selecionados e o alvo Typing.
@@ -580,3 +590,254 @@ random_search_gb <- function(train, val, n_trials = 20L, n_tree = 1500L,
   list(best_result = best_result, best_trial = best_trial, results = results)
 }
 
+##############################################################
+#                         ADABOOST
+##############################################################
+
+# Soma, por classe, os alfas das árvores que votaram nela (SAMME).
+# model precisa ter trees, alphas, classes e predictors (ver adaboost()).
+# Retorna matriz n x K de votos acumulados, com colunas nomeadas pelas classes.
+adaboost_votes <- function(model, newdata) {
+  x <- newdata[model$predictors]
+  # Nomes internos V1..Vp evitam problemas de fórmula com nomes de colunas.
+  names(x) <- paste0("V", seq_along(model$predictors))
+  votes <- matrix(0, nrow = nrow(x), ncol = length(model$classes),
+                  dimnames = list(NULL, model$classes))
+  rows <- seq_len(nrow(x))
+  for (m in seq_along(model$trees)) {
+    pred <- as.character(predict(model$trees[[m]], newdata = x, type = "class"))
+    idx <- cbind(rows, match(pred, model$classes))
+    votes[idx] <- votes[idx] + model$alphas[m]
+  }
+  votes
+}
+
+# Treina AdaBoost multiclasse (SAMME) com árvores rpart rasas apenas em train
+# e avalia uma configuração em val. Recebe apenas os atributos numéricos
+# selecionados e o alvo Typing. depth = 1 gera stumps (o AdaBoost clássico).
+# Com use_class_weights = TRUE, os pesos iniciais das observações seguem a
+# frequência inversa das classes em train.
+# Com early_stopping_rounds, para quando o F1 macro da validação não melhora
+# por essa quantidade de rodadas e mantém as melhores rodadas. Como o boosting
+# é sequencial, as primeiras b árvores já são o modelo da rodada b: não há refit.
+# Retorna modelo, previsões, probabilidades (fração dos votos), métricas,
+# classes, preditores, best_iteration, evaluation_log e hiperparâmetros.
+# O conjunto de teste não participa desta função.
+adaboost <- function(train, val, n_tree = 200L, depth = 1L, lr = 1,
+                     seed = 67L, early_stopping_rounds = NULL,
+                     use_class_weights = TRUE) {
+  if (!is.logical(use_class_weights) || length(use_class_weights) != 1L || is.na(use_class_weights)) {
+    stop("use_class_weights deve ser TRUE ou FALSE.")
+  }
+  if (!is.data.frame(train) || !is.data.frame(val) ||
+      !"Typing" %in% names(train) || !"Typing" %in% names(val) ||
+      nrow(train) == 0L || nrow(val) == 0L) {
+    stop("train e val devem ser data frames não vazios com o alvo Typing.")
+  }
+  valid_integer <- function(x) {
+    is.numeric(x) && length(x) == 1L && is.finite(x) && x >= 1 && x == floor(x)
+  }
+  if (!valid_integer(n_tree) || !valid_integer(depth) || depth > 30L ||
+      !is.numeric(lr) || length(lr) != 1L || !is.finite(lr) || lr <= 0 || lr > 1) {
+    stop("n_tree e depth devem ser inteiros positivos (depth <= 30); lr deve estar entre 0 e 1.")
+  }
+  if (!is.null(early_stopping_rounds) && !valid_integer(early_stopping_rounds)) {
+    stop("early_stopping_rounds deve ser NULL ou um inteiro positivo.")
+  }
+  if (!is.numeric(seed) || length(seed) != 1L || !is.finite(seed) ||
+      seed < 1 || seed > .Machine$integer.max || seed != floor(seed)) {
+    stop("seed deve ser um inteiro positivo válido para set.seed.")
+  }
+  predictors <- setdiff(names(train), "Typing")
+  if (length(predictors) == 0L || !all(predictors %in% names(val)) ||
+      !all(vapply(train[predictors], is.numeric, logical(1))) ||
+      !all(vapply(val[predictors], is.numeric, logical(1)))) {
+    stop("Selecione os mesmos atributos numéricos em train e val antes de treinar.")
+  }
+  if (anyNA(train$Typing) || anyNA(val$Typing)) {
+    stop("Typing não pode conter valores ausentes.")
+  }
+  classes <- sort(unique(as.character(train$Typing)))
+  if (length(classes) < 2L) stop("O treino deve conter pelo menos duas classes.")
+  unseen <- setdiff(as.character(val$Typing), classes)
+  if (length(unseen) > 0L) {
+    stop("Tipos da validação sem exemplos no treino: ", paste(unseen, collapse = ", "))
+  }
+  if (any(!is.finite(as.matrix(train[predictors]))) ||
+      any(!is.finite(as.matrix(val[predictors])))) {
+    stop("Os atributos devem ser finitos, sem NA, NaN ou Inf.")
+  }
+  
+  K <- length(classes)
+  n <- nrow(train)
+  y_chr <- as.character(train$Typing)
+  x_train <- train[predictors]
+  names(x_train) <- paste0("V", seq_along(predictors))
+  data_train <- data.frame(x_train, y = factor(y_chr, levels = classes))
+  x_val <- val[predictors]
+  names(x_val) <- paste0("V", seq_along(predictors))
+  
+  # Pesos iniciais das observações (somam 1); o AdaBoost os atualiza a cada rodada.
+  weights <- if (use_class_weights) class_weights(train$Typing) else setNames(rep(1, K), classes)
+  w <- unname(weights[y_chr])
+  w <- w / sum(w)
+  
+  # rpart é determinístico com xval = 0; a semente fica na assinatura apenas
+  # para manter as chamadas intercambiáveis com random_forest/gradient_boosting.
+  set.seed(seed)
+  control <- rpart::rpart.control(
+    maxdepth = depth, cp = 0, minsplit = 2L, minbucket = 1L,
+    xval = 0L, maxcompete = 0L, maxsurrogate = 0L
+  )
+  monitor <- !is.null(early_stopping_rounds)
+  votes_val <- matrix(0, nrow = nrow(val), ncol = K)
+  val_rows <- seq_len(nrow(val))
+  trees <- list(); alphas <- numeric(0); errors <- numeric(0); val_f1 <- numeric(0)
+  best_f1 <- -Inf
+  best_iteration <- 0L
+  
+  for (m in seq_len(n_tree)) {
+    # rpart recebe os pesos na escala n para evitar valores minúsculos.
+    tree <- rpart::rpart(y ~ ., data = data_train, weights = w * n,
+                         method = "class", control = control)
+    wrong <- as.character(predict(tree, x_train, type = "class")) != y_chr
+    err <- sum(w[wrong])
+    # Aprendiz não melhor que o acaso (1 - 1/K): descarta e encerra.
+    if (err >= 1 - 1 / K) {
+      if (m == 1L) stop("O primeiro aprendiz fraco não superou o acaso; aumente depth.")
+      break
+    }
+    # Erro zero: mantém a árvore com alfa 1 e encerra (os pesos não mudariam).
+    alpha <- if (err <= 0) 1 else lr * (log((1 - err) / err) + log(K - 1))
+    trees[[m]] <- tree
+    alphas[m] <- alpha
+    errors[m] <- err
+    if (monitor) {
+      pred_val <- as.character(predict(tree, x_val, type = "class"))
+      idx <- cbind(val_rows, match(pred_val, classes))
+      votes_val[idx] <- votes_val[idx] + alpha
+      f1 <- classification_metrics(
+        val$Typing, classes[max.col(votes_val, ties.method = "first")]
+      )$f1_macro
+      val_f1[m] <- f1
+      if (f1 > best_f1) {
+        best_f1 <- f1
+        best_iteration <- m
+      }
+      if (m - best_iteration >= early_stopping_rounds) break
+    }
+    if (err <= 0) break
+    w <- w * exp(alpha * wrong)
+    w <- w / sum(w)
+  }
+  if (!monitor) best_iteration <- length(trees)
+  keep <- seq_len(best_iteration)
+  model <- list(trees = trees[keep], alphas = alphas[keep],
+                classes = classes, predictors = predictors)
+  
+  votes <- adaboost_votes(model, val)
+  # Fração do peso total dos votos: soma 1 por linha, mas não é calibrada.
+  probabilities <- votes / rowSums(votes)
+  predictions <- factor(classes[max.col(probabilities, ties.method = "first")], levels = classes)
+  
+  list(
+    model = model,
+    predictions = predictions,
+    probabilities = probabilities,
+    metrics = classification_metrics(val$Typing, predictions),
+    classes = classes,
+    predictors = predictors,
+    best_iteration = best_iteration,
+    evaluation_log = data.frame(
+      iter = seq_along(alphas), alpha = alphas, weighted_error = errors,
+      val_f1_macro = if (monitor) val_f1 else NA_real_
+    ),
+    class_weights = weights[classes],
+    hyperparameters = list(n_tree = n_tree, depth = depth, lr = lr, seed = seed,
+                           early_stopping_rounds = early_stopping_rounds,
+                           use_class_weights = use_class_weights)
+  )
+}
+
+# Reajusta a configuração selecionada em treino + validação e avalia no teste.
+# Recebe os três conjuntos ANTES da normalização e best_result da busca.
+# Recalcula a normalização no conjunto combinado; nunca escolhe rodadas pelo teste.
+# Retorna o resultado final, incluindo modelo, métricas e parâmetros de normalização.
+test_adaboost <- function(train, val, test, best_result, seed = 67L) {
+  combined <- rbind(train, val)
+  final_data <- normalize(combined, test[0, , drop = FALSE], test)
+  result <- adaboost(
+    final_data$train, final_data$test,
+    n_tree = best_result$best_iteration,
+    depth = best_result$hyperparameters$depth,
+    lr = best_result$hyperparameters$lr,
+    seed = seed, early_stopping_rounds = NULL,
+    use_class_weights = best_result$hyperparameters$use_class_weights
+  )
+  result$normalization_params <- final_data$params
+  result
+}
+
+# Sorteia configurações e escolhe o maior F1 macro de validação.
+# Sorteia lr na escala logarítmica; n_tree é o limite de rodadas de cada tentativa.
+# Early stopping usa o F1 macro da validação; o ranking entre modelos usa F1
+# macro e acurácia (desempate).
+# Retorna best_result (modelo incluído) e results, ordenada da melhor para a pior.
+random_search_ada <- function(train, val, n_trials = 20L, n_tree = 500L,
+                              depths = 1:4, lr_range = c(0.05, 1),
+                              early_stopping_rounds = 30L, seed = 67L,
+                              use_class_weights = TRUE) {
+  if (!is.logical(use_class_weights) || length(use_class_weights) != 1L || is.na(use_class_weights)) {
+    stop("use_class_weights deve ser TRUE ou FALSE.")
+  }
+  if (!is.numeric(n_trials) || length(n_trials) != 1L ||
+      !is.finite(n_trials) || n_trials < 1 || n_trials != floor(n_trials)) {
+    stop("n_trials deve ser um inteiro positivo.")
+  }
+  if (!is.numeric(depths) || length(depths) == 0L ||
+      any(!is.finite(depths)) || any(depths < 1 | depths != floor(depths))) {
+    stop("depths deve conter inteiros positivos.")
+  }
+  if (!is.numeric(lr_range) || length(lr_range) != 2L ||
+      any(!is.finite(lr_range)) || lr_range[1] <= 0 ||
+      lr_range[1] > lr_range[2] || lr_range[2] > 1) {
+    stop("lr_range deve conter os limites mínimo e máximo entre 0 e 1.")
+  }
+  # Sorteia tudo antes de treinar, como nas outras buscas.
+  set.seed(seed)
+  candidates <- data.frame(
+    trial = seq_len(n_trials),
+    depth = depths[sample.int(length(depths), n_trials, replace = TRUE)],
+    lr = exp(runif(n_trials, log(lr_range[1]), log(lr_range[2])))
+  )
+  results <- vector("list", n_trials)
+  best_result <- NULL
+  best_trial <- NULL
+  for (i in seq_len(n_trials)) {
+    result <- adaboost(
+      train, val, n_tree = n_tree, depth = candidates$depth[i],
+      lr = candidates$lr[i], seed = seed,
+      early_stopping_rounds = early_stopping_rounds,
+      use_class_weights = use_class_weights
+    )
+    results[[i]] <- data.frame(
+      candidates[i, ], max_rounds = n_tree, best_iteration = result$best_iteration,
+      use_class_weights = use_class_weights,
+      accuracy = result$metrics$accuracy, f1_macro = result$metrics$f1_macro,
+      recall_macro = result$metrics$recall_macro
+    )
+    if (is.null(best_result) || result$metrics$f1_macro > best_result$metrics$f1_macro ||
+        (result$metrics$f1_macro == best_result$metrics$f1_macro &&
+         result$metrics$accuracy > best_result$metrics$accuracy)) {
+      best_result <- result
+      best_trial <- i
+    }
+    message(sprintf("AdaBoost - Tentativa %d/%d: depth=%d, lr=%.4f, rodadas=%d, F1 macro=%.4f",
+                    i, n_trials, candidates$depth[i], candidates$lr[i],
+                    result$best_iteration, result$metrics$f1_macro))
+  }
+  results <- do.call(rbind, results)
+  results <- results[order(-results$f1_macro, -results$accuracy, results$trial), ]
+  rownames(results) <- NULL
+  list(best_result = best_result, best_trial = best_trial, results = results)
+}
