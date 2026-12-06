@@ -170,9 +170,10 @@ stats_boxplots <- function(data, group = c("gen", "type"), output_path = OUTPUT_
 
 # Recebe a tabela retornada por typing_by_generation e a salva como imagem.
 # Cria output_path e retorna invisivelmente o caminho de typing_by_generation.png.
-save_typing_table <- function(table, output_path = OUTPUT_PATH) {
+save_typing_table <- function(table, output_path = OUTPUT_PATH,
+                              filename = "typing_by_generation.png") {
   create_output_dir(output_path)
-  filename <- file.path(output_path, "typing_by_generation.png")
+  filename <- file.path(output_path, filename)
   cells <- rbind(names(table), as.matrix(table))
   rows <- nrow(cells)
   cols <- ncol(cells)

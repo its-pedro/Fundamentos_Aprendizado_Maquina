@@ -63,6 +63,13 @@ print(gb_search$results)
 gb_result <- gb_search$best_result
 print_model_metrics(gb_result, "Gradient boosting", "Validacao")
 
+# Comparação das métricas finais no mesmo conjunto de validação.
+val_metrics <- save_model_metrics(list(
+  "Random forest" = rf_result,
+  "AdaBoost" = ada_result,
+  "Gradient boosting" = gb_result
+), dataset_name = "Validacao")
+
 # Avaliação final
 ## Random Forest
 rf_test_result <- test_random_forest(
@@ -96,3 +103,10 @@ gb_roc <- save_model_roc(
   gb_test_result, test_raw$Typing, "Gradient boosting", "gradient_boosting"
 )
 print(dplyr::arrange(gb_roc$auc_table, dplyr::desc(AUC)))
+
+# Comparação das métricas finais no mesmo conjunto de teste.
+final_metrics <- save_model_metrics(list(
+  "Random forest" = rf_test_result,
+  "AdaBoost" = ada_test_result,
+  "Gradient boosting" = gb_test_result
+))

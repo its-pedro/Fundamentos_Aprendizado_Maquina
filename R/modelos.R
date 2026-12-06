@@ -43,6 +43,48 @@ print_model_metrics <- function(result, model_name, dataset_name) {
   invisible(summary)
 }
 
+# Reúne uma lista nomeada de resultados finais em uma tabela e salva CSV e PNG.
+# O CSV mantém a precisão original; a imagem apresenta quatro casas decimais.
+# Retorna a tabela invisivelmente, com uma linha por modelo.
+save_model_metrics <- function(results, dataset_name = "Teste", output_path = OUTPUT_PATH) {
+  if (!is.character(dataset_name) || length(dataset_name) != 1L ||
+      is.na(dataset_name) || !nzchar(dataset_name)) {
+    stop("dataset_name deve ser o nome do conjunto avaliado.")
+  }
+  if (!is.list(results) || length(results) == 0L || is.null(names(results)) ||
+      anyNA(names(results)) || any(names(results) == "")) {
+    stop("results deve ser uma lista nomeada de resultados dos modelos.")
+  }
+  metrics <- c("accuracy", "f1_macro", "recall_macro")
+  values <- lapply(results, function(result) {
+    vapply(metrics, function(metric) {
+      value <- result$metrics[[metric]]
+      if (!is.numeric(value) || length(value) != 1L || !is.finite(value)) {
+        stop("Métrica ausente ou inválida: ", metric)
+      }
+      value
+    }, numeric(1))
+  })
+  values <- do.call(rbind, values)
+  summary <- data.frame(
+    Modelo = names(results), Conjunto = dataset_name,
+    Accuracy = unname(values[, "accuracy"]),
+    F1_macro = unname(values[, "f1_macro"]),
+    Recall_macro = unname(values[, "recall_macro"])
+  )
+  create_output_dir(output_path)
+  # Preserva os nomes finais do teste e separa arquivos dos demais conjuntos.
+  dataset_id <- if (dataset_name == "Teste") "final" else
+    gsub("[^a-z0-9_-]", "_", tolower(dataset_name))
+  stem <- paste0("model_metrics_", dataset_id)
+  utils::write.csv(summary, file.path(output_path, paste0(stem, ".csv")), row.names = FALSE)
+  display <- summary
+  display[3:5] <- lapply(display[3:5], function(x) sprintf("%.4f", x))
+  save_typing_table(display, output_path, filename = paste0(stem, ".png"))
+  print(summary, row.names = FALSE)
+  invisible(summary)
+}
+
 # Salva a matriz de confusão como heatmap de contagens absolutas.
 # Linhas representam o tipo real e colunas o previsto; retorna o caminho do PNG.
 save_confusion_heatmap <- function(result, model_name, model_id,

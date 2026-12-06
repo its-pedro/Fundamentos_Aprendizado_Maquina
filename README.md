@@ -100,6 +100,8 @@ conjunto de treino + validação. Validação, teste e métricas não são ponde
 
 A avaliação apresenta acurácia, F1 macro e recall macro. Também são gerados:
 
+- `model_metrics_final.csv` e `model_metrics_final.png`: tabela comparativa das
+  métricas finais dos três modelos no teste.
 - `confusion_<modelo>_teste.png`: matriz de confusão com contagens; linhas são
   tipos reais e colunas são tipos previstos.
 - `roc_<modelo>_teste.png`: curvas ROC de cada tipo contra os demais
