@@ -45,7 +45,7 @@ test <- normalized$test
 
 # Treinamento e Validacao
 ## Random Forest
-rf_search <- random_search_rf(train, val, n_trials = 10L, seed = SEED, use_class_weights = F)
+rf_search <- random_search_rf(train, val, n_trials = 20L, seed = SEED, use_class_weights = F)
 print(rf_search$results)
 rf_result <- rf_search$best_result
 print_model_metrics(rf_result, "Random forest", "Validacao")

@@ -84,7 +84,7 @@ Configuração atual das buscas:
 
 | Modelo | Tentativas | Árvores/rodadas | Parâmetros explorados |
 | --- | --- | --- | --- |
-| Random Forest | 10 | 500 árvores | `mtry` de 1 a 7 e tamanho mínimo do nó em 1, 3, 5 ou 10 |
+| Random Forest | 20 | 500 árvores | `mtry` de 1 a 7 e tamanho mínimo do nó em 1, 3, 5 ou 10 |
 | AdaBoost | 20 | Até 200 rodadas | Profundidade fixa em 1 e taxa de aprendizado de 0,05 a 1 |
 | Gradient Boosting | 20 | Até 1.500 rodadas | Profundidade de 2 a 6 e taxa de aprendizado de 0,01 a 0,2 |
 
