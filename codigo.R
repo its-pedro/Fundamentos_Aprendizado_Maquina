@@ -51,7 +51,7 @@ rf_result <- rf_search$best_result
 print_model_metrics(rf_result, "Random forest", "Validacao")
 
 ## AdaBoost
-ada_search <- random_search_ada(train, val, n_tree = 200L, depths = 1L, seed = SEED, use_class_weights = TRUE)
+ada_search <- random_search_ada(train, val, n_tree = 200L, depths = 1L, seed = SEED, use_class_weights = F)
 print(ada_search$results)
 ada_result <- ada_search$best_result
 print_model_metrics(ada_result, "AdaBoost", "Validacao")
@@ -73,9 +73,18 @@ save_confusion_heatmap(rf_test_result, "Random forest", "random_forest")
 rf_roc <- save_model_roc(
   rf_test_result, test_raw$Typing, "Random forest", "random_forest"
 )
-print(rf_roc$auc_table)
+print(dplyr::arrange(rf_roc$auc_table, dplyr::desc(AUC)))
 
-## TODO - AdaBoost
+## AdaBoost
+ada_test_result <- test_adaboost(
+  train_raw, val_raw, test_raw, best_result = ada_result, seed = SEED
+)
+print_model_metrics(ada_test_result, "AdaBoost", "Teste")
+save_confusion_heatmap(ada_test_result, "AdaBoos", "adaboost")
+ada_roc <- save_model_roc(
+  ada_test_result, test_raw$Typing, "AdaBoost", "adaboost"
+)
+print(dplyr::arrange(ada_roc$auc_table, dplyr::desc(AUC)))
 
 ## Gradient Boosting
 gb_test_result <- test_gradient_boosting(
@@ -86,4 +95,4 @@ save_confusion_heatmap(gb_test_result, "Gradient boosting", "gradient_boosting")
 gb_roc <- save_model_roc(
   gb_test_result, test_raw$Typing, "Gradient boosting", "gradient_boosting"
 )
-print(gb_roc$auc_table)
+print(dplyr::arrange(gb_roc$auc_table, dplyr::desc(AUC)))
