@@ -379,8 +379,8 @@ test_random_forest <- function(train, val, test, best_result, seed = 67L) {
 # Recebe apenas os atributos numéricos selecionados e o alvo Typing.
 # Retorna modelo, previsões, métricas, classes, preditores e hiperparâmetros.
 # O conjunto de teste não participa desta função.
-gradient_boosting <- function(train, val, n_tree = N_TREE, depth = DEPTH,
-                              lr = LR, seed = 67L, early_stopping_rounds = NULL,
+gradient_boosting <- function(train, val, n_tree = 500L, depth = 3L,
+                              lr = 0.05, seed = 67L, early_stopping_rounds = NULL,
                               use_class_weights = TRUE) {
   if (!is.logical(use_class_weights) || length(use_class_weights) != 1L || is.na(use_class_weights)) {
     stop("use_class_weights deve ser TRUE ou FALSE.")

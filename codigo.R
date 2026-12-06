@@ -80,7 +80,7 @@ ada_test_result <- test_adaboost(
   train_raw, val_raw, test_raw, best_result = ada_result, seed = SEED
 )
 print_model_metrics(ada_test_result, "AdaBoost", "Teste")
-save_confusion_heatmap(ada_test_result, "AdaBoos", "adaboost")
+save_confusion_heatmap(ada_test_result, "AdaBoost", "adaboost")
 ada_roc <- save_model_roc(
   ada_test_result, test_raw$Typing, "AdaBoost", "adaboost"
 )
