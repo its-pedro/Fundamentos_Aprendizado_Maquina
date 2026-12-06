@@ -4,9 +4,9 @@ source("R/modelos.R")
 
 SEED <- 67
 PATH_DATA <- "data-raw/all_pokemon_data.csv"
-GEN_ANALYSIS <- F # T: gerar os graficos
+GEN_ANALYSIS <- T # T: gerar os graficos
 
-data <- load_data(PATH_DATA, unique = T)
+data <- load_data(PATH_DATA)
 
 if(GEN_ANALYSIS) data_analysis(data)
 
@@ -26,7 +26,7 @@ print(data.frame(
 vars <- c(
   "Health", "Attack", "Defense",
   "Special.Attack", "Special.Defense", "Speed",
-  "Base.Stat.Total", "Typing"
+  "Base.Stat.Total", "Typing", "Primary.Type", "Secondary.Type"
 )
 
 train <- train |> dplyr::select(dplyr::all_of(vars))
@@ -45,13 +45,13 @@ test <- normalized$test
 
 # Treinamento e Validacao
 ## Random Forest
-rf_search <- random_search_rf(train, val, n_trials = 20L, seed = SEED, use_class_weights = F)
+rf_search <- random_search_rf(train, val, n_trials = 20L, seed = SEED, use_class_weights = T)
 print(rf_search$results)
 rf_result <- rf_search$best_result
 print_model_metrics(rf_result, "Random forest", "Validacao")
 
 ## AdaBoost
-ada_search <- random_search_ada(train, val, n_tree = 200L, depths = 1L, seed = SEED, use_class_weights = F)
+ada_search <- random_search_ada(train, val, n_tree = 200L, depths = 1L, seed = SEED, use_class_weights = T)
 print(ada_search$results)
 ada_result <- ada_search$best_result
 print_model_metrics(ada_result, "AdaBoost", "Validacao")
@@ -110,3 +110,22 @@ final_metrics <- save_model_metrics(list(
   "AdaBoost" = ada_test_result,
   "Gradient boosting" = gb_test_result
 ))
+
+# Avaliação complementar por pertencimento a qualquer um dos tipos.
+any_type_results <- list(random_forest = rf_test_result,
+                         adaboost = ada_test_result, gradient_boosting = gb_test_result)
+any_type_names <- c(random_forest = "Random forest", adaboost = "AdaBoost",
+                    gradient_boosting = "Gradient boosting")
+any_type_graphs <- lapply(names(any_type_results), function(id) {
+  result <- any_type_results[[id]]
+  list(
+    roc = save_model_roc(
+      result, test_raw$Primary.Type, any_type_names[[id]], id,
+      secondary = test_raw$Secondary.Type
+    ),
+    confusion = save_any_type_confusion(
+      result, test_raw$Primary.Type, test_raw$Secondary.Type, any_type_names[[id]], id
+    )
+  )
+})
+names(any_type_graphs) <- names(any_type_results)

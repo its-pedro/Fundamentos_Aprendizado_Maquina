@@ -3,10 +3,11 @@ if (!requireNamespace("ranger", quietly = TRUE)) install.packages("ranger")
 if (!requireNamespace("adabag", quietly = TRUE)) install.packages("adabag")
 if (!requireNamespace("rpart", quietly = TRUE)) install.packages("rpart")
 
-# Retorna acurácia, F1 macro, recall macro e matriz (linhas = real; colunas = previsto).
+# Retorna acurácia do alvo, acurácia de qualquer tipo, F1/recall macro e matriz.
+# F1, recall e matriz usam apenas actual (tipo primário no fluxo principal).
 # Classes sem exemplos reais nem previsões não entram na média do F1.
 # Recall macro considera apenas classes com exemplos reais no conjunto avaliado.
-classification_metrics <- function(actual, predicted) {
+classification_metrics <- function(actual, predicted, secondary = NULL, primary = NULL) {
   if (length(actual) == 0L || length(actual) != length(predicted) ||
       anyNA(actual) || anyNA(predicted)) {
     stop("Os alvos e as previsões devem ter o mesmo tamanho, sem NA.")
@@ -21,8 +22,19 @@ classification_metrics <- function(actual, predicted) {
   f1 <- 2 * tp / (rowSums(confusion) + colSums(confusion))
   support <- rowSums(confusion)
   recall <- tp[support > 0] / support[support > 0]
+  # Métrica complementar: uma única previsão pode acertar qualquer tipo válido.
+  # Não modifica a matriz, F1, recall ou a métrica usada na seleção dos modelos.
+  if (is.null(primary)) primary <- actual
+  if (is.null(secondary)) secondary <- rep(NA_character_, length(actual))
+  if (length(primary) != length(actual) || length(secondary) != length(actual) || anyNA(primary)) {
+    stop("Os tipos auxiliares devem corresponder às linhas avaliadas, com primário sem NA.")
+  }
+  correct_any <- as.character(predicted) == as.character(primary) |
+    (!is.na(secondary) & as.character(secondary) != "" &
+       as.character(predicted) == as.character(secondary))
   list(
     accuracy = sum(tp) / sum(confusion),
+    accuracy_any_type = mean(correct_any),
     f1_macro = mean(f1),
     recall_macro = mean(recall),
     confusion_matrix = confusion
@@ -35,7 +47,8 @@ print_model_metrics <- function(result, model_name, dataset_name) {
   summary <- data.frame(
     Modelo = model_name,
     Conjunto = dataset_name,
-    Accuracy = result$metrics$accuracy,
+    Accuracy_primary = result$metrics$accuracy,
+    Accuracy_any_type = result$metrics$accuracy_any_type,
     F1_macro = result$metrics$f1_macro,
     Recall_macro = result$metrics$recall_macro
   )
@@ -55,7 +68,7 @@ save_model_metrics <- function(results, dataset_name = "Teste", output_path = OU
       anyNA(names(results)) || any(names(results) == "")) {
     stop("results deve ser uma lista nomeada de resultados dos modelos.")
   }
-  metrics <- c("accuracy", "f1_macro", "recall_macro")
+  metrics <- c("accuracy", "accuracy_any_type", "f1_macro", "recall_macro")
   values <- lapply(results, function(result) {
     vapply(metrics, function(metric) {
       value <- result$metrics[[metric]]
@@ -68,7 +81,8 @@ save_model_metrics <- function(results, dataset_name = "Teste", output_path = OU
   values <- do.call(rbind, values)
   summary <- data.frame(
     Modelo = names(results), Conjunto = dataset_name,
-    Accuracy = unname(values[, "accuracy"]),
+    Accuracy_primary = unname(values[, "accuracy"]),
+    Accuracy_any_type = unname(values[, "accuracy_any_type"]),
     F1_macro = unname(values[, "f1_macro"]),
     Recall_macro = unname(values[, "recall_macro"])
   )
@@ -79,7 +93,7 @@ save_model_metrics <- function(results, dataset_name = "Teste", output_path = OU
   stem <- paste0("model_metrics_", dataset_id)
   utils::write.csv(summary, file.path(output_path, paste0(stem, ".csv")), row.names = FALSE)
   display <- summary
-  display[3:5] <- lapply(display[3:5], function(x) sprintf("%.4f", x))
+  display[3:ncol(display)] <- lapply(display[3:ncol(display)], function(x) sprintf("%.4f", x))
   save_typing_table(display, output_path, filename = paste0(stem, ".png"))
   print(summary, row.names = FALSE)
   invisible(summary)
@@ -137,10 +151,77 @@ save_confusion_heatmap <- function(result, model_name, model_id,
   invisible(filename)
 }
 
+# Matrizes binárias por tipo: presença real (primário OU secundário) versus a
+# única classe prevista. Cada matriz tem linhas/colunas Ausente, Presente.
+any_type_confusion <- function(actual, predicted, secondary = NULL, classes = NULL) {
+  if (length(actual) == 0L || length(actual) != length(predicted) ||
+      anyNA(actual) || anyNA(predicted)) stop("Alvos e previsões devem corresponder e não ter NA.")
+  if (is.null(secondary)) secondary <- rep(NA_character_, length(actual))
+  if (length(secondary) != length(actual)) stop("secondary deve corresponder às linhas avaliadas.")
+  classes <- sort(unique(c(as.character(classes), as.character(actual),
+                           as.character(predicted), as.character(secondary))))
+  classes <- classes[!is.na(classes) & classes != ""]
+  matrices <- setNames(lapply(classes, function(class) {
+    real <- actual == class | (!is.na(secondary) & secondary == class)
+    pred <- predicted == class
+    table(Real = factor(real, levels = c(FALSE, TRUE), labels = c("Ausente", "Presente")),
+          Previsto = factor(pred, levels = c(FALSE, TRUE), labels = c("Ausente", "Presente")))
+  }), classes)
+  counts <- do.call(rbind, lapply(classes, function(class) {
+    m <- matrices[[class]]
+    data.frame(Typing = class, TN = m[1, 1], FP = m[1, 2], FN = m[2, 1], TP = m[2, 2])
+  }))
+  rownames(counts) <- NULL
+  list(matrices = matrices, counts = counts)
+}
+
+# Salva um painel de matrizes 2x2 e um CSV de TP/FP/FN/TN por tipo.
+# Não converte o modelo em multirrótulo: a saída continua sendo uma única classe.
+save_any_type_confusion <- function(result, actual, secondary, model_name, model_id,
+                                     dataset_name = "Teste", output_path = OUTPUT_PATH) {
+  if (!is.character(model_id) || length(model_id) != 1L || is.na(model_id) ||
+      !grepl("^[A-Za-z0-9_-]+$", model_id)) stop("model_id inválido.")
+  out <- any_type_confusion(actual, result$predictions, secondary, result$classes)
+  create_output_dir(output_path)
+  dataset_id <- gsub("[^a-z0-9_-]", "_", tolower(dataset_name))
+  stem <- paste0("confusion_", model_id, "_", dataset_id, "_any_type")
+  png_path <- file.path(output_path, paste0(stem, ".png"))
+  csv_path <- file.path(output_path, paste0(stem, ".csv"))
+  utils::write.csv(out$counts, csv_path, row.names = FALSE)
+  n <- length(out$matrices)
+  ncols <- min(4L, n)
+  nrows <- ceiling(n / ncols)
+  grDevices::png(png_path, width = max(1000, 500 * ncols),
+                 height = max(700, 400 * nrows + 180), res = 150)
+  on.exit(grDevices::dev.off(), add = TRUE)
+  graphics::par(mfrow = c(nrows, ncols), mar = c(4, 4, 2, 1), oma = c(0, 0, 4, 0))
+  palette <- grDevices::colorRampPalette(c("white", "#08306B"))(100)
+  maximum <- max(1, unlist(out$matrices))
+  for (class in names(out$matrices)) {
+    m <- out$matrices[[class]]
+    graphics::image(1:2, 1:2, t(m[2:1, ]), col = palette, zlim = c(0, maximum),
+                    axes = FALSE, xlab = "Previsto", ylab = "Real", main = class)
+    graphics::axis(1, at = 1:2, labels = c("Ausente", "Presente"), cex.axis = 0.8)
+    graphics::axis(2, at = 1:2, labels = c("Presente", "Ausente"), las = 2, cex.axis = 0.8)
+    for (i in 1:2) for (j in 1:2) {
+      cell <- paste0(c("TN", "FN", "FP", "TP")[(j - 1L) * 2L + i], " = ", m[i, j])
+      graphics::text(j, 3 - i, cell, cex = 0.85,
+                     col = if (m[i, j] > maximum / 2) "white" else "black")
+    }
+  }
+  graphics::mtext(paste("Pertencimento ao tipo (primario ou secundario) -", model_name,
+                        "-", dataset_name), outer = TRUE, side = 3, line = 1, cex = 1)
+  out$files <- c(png = png_path, csv = csv_path)
+  invisible(out)
+}
+
 # Calcula ROC one-vs-rest por classe a partir de probabilidades nomeadas.
+# Se secondary for informado, positivo significa pertencer a qualquer um dos tipos.
 # Empates usam o mesmo limiar; a AUC usa integração trapezoidal.
 # Classes sem positivos ou negativos recebem AUC = NA e não geram curva.
-classification_roc <- function(actual, probabilities) {
+classification_roc <- function(actual, probabilities, secondary = NULL) {
+  if (is.null(secondary)) secondary <- rep(NA_character_, length(actual))
+  if (length(secondary) != length(actual)) stop("secondary deve corresponder às linhas de actual.")
   probabilities <- as.matrix(probabilities)
   classes <- colnames(probabilities)
   if (!is.numeric(probabilities) || nrow(probabilities) != length(actual) ||
@@ -155,7 +236,8 @@ classification_roc <- function(actual, probabilities) {
   auc_table <- data.frame(Typing = classes, Positives = 0L, Negatives = 0L,
                           AUC = NA_real_, Status = "ok")
   for (i in seq_along(classes)) {
-    positive <- as.character(actual) == classes[i]
+    positive <- as.character(actual) == classes[i] |
+      (!is.na(secondary) & as.character(secondary) == classes[i])
     n_positive <- sum(positive)
     n_negative <- length(actual) - n_positive
     auc_table$Positives[i] <- n_positive
@@ -174,6 +256,15 @@ classification_roc <- function(actual, probabilities) {
     curves[[i]] <- data.frame(FPR = fpr, TPR = tpr)
     auc_table$AUC[i] <- sum(diff(fpr) * (head(tpr, -1) + tail(tpr, -1)) / 2)
   }
+  missing_classes <- setdiff(as.character(secondary[!is.na(secondary) & secondary != ""]), classes)
+  for (class in missing_classes) {
+    n_positive <- sum(as.character(actual) == class | (!is.na(secondary) & secondary == class))
+    auc_table <- rbind(auc_table, data.frame(
+      Typing = class, Positives = n_positive, Negatives = length(actual) - n_positive,
+      AUC = NA_real_, Status = "sem escore do modelo"
+    ))
+    curves <- c(curves, setNames(list(NULL), class))
+  }
   valid_auc <- auc_table$AUC[!is.na(auc_table$AUC)]
   list(curves = curves, auc_table = auc_table,
        auc_macro = if (length(valid_auc)) mean(valid_auc) else NA_real_)
@@ -184,15 +275,17 @@ classification_roc <- function(actual, probabilities) {
 # model_id identifica os arquivos; model_name e dataset_name identificam a figura.
 # Retorna curvas, tabela de AUCs, AUC macro das classes válidas e caminhos.
 save_model_roc <- function(result, actual, model_name, model_id,
-                            dataset_name = "Teste", output_path = OUTPUT_PATH) {
+                            dataset_name = "Teste", output_path = OUTPUT_PATH,
+                            secondary = NULL) {
   if (!is.character(model_id) || length(model_id) != 1L || is.na(model_id) ||
       !grepl("^[A-Za-z0-9_-]+$", model_id)) {
     stop("model_id deve conter apenas letras, números, hífen ou sublinhado.")
   }
-  roc <- classification_roc(actual, result$probabilities)
+  roc <- classification_roc(actual, result$probabilities, secondary)
   create_output_dir(output_path)
   dataset_id <- gsub("[^a-z0-9_-]", "_", tolower(dataset_name))
   stem <- paste(model_id, dataset_id, sep = "_")
+  if (!is.null(secondary)) stem <- paste0(stem, "_any_type")
   png_path <- file.path(output_path, paste0("roc_", stem, ".png"))
   csv_path <- file.path(output_path, paste0("auc_", stem, ".csv"))
   utils::write.csv(roc$auc_table, csv_path, row.names = FALSE)
@@ -203,7 +296,8 @@ save_model_roc <- function(result, actual, model_name, model_id,
   graphics::plot(c(0, 1), c(0, 1), type = "n", xlim = c(0, 1), ylim = c(0, 1),
                  xaxs = "i", yaxs = "i", xlab = "Taxa de falsos positivos",
                  ylab = "Recall (taxa de verdadeiros positivos)",
-                 main = paste("ROC one-vs-rest -", model_name, "-", dataset_name))
+                 main = paste("ROC -", model_name, "-", dataset_name,
+                              if (is.null(secondary)) "(primario)" else "(ambos os tipos)"))
   graphics::grid()
   graphics::abline(a = 0, b = 1, lty = 2, col = "gray60")
   valid <- which(!is.na(roc$auc_table$AUC))
@@ -259,7 +353,7 @@ random_forest <- function(train, val, n_tree = 500L, mtry = NULL,
       nrow(train) == 0L || nrow(val) == 0L) {
     stop("train e val devem ser data frames não vazios com o alvo Typing.")
   }
-  predictors <- setdiff(names(train), "Typing")
+  predictors <- setdiff(names(train), c("Typing", "Primary.Type", "Secondary.Type"))
   if (length(predictors) == 0L || !all(predictors %in% names(val)) ||
       !all(vapply(train[predictors], is.numeric, logical(1))) ||
       !all(vapply(val[predictors], is.numeric, logical(1)))) {
@@ -309,7 +403,7 @@ random_forest <- function(train, val, n_tree = 500L, mtry = NULL,
     model = model,
     predictions = predictions,
     probabilities = probabilities,
-    metrics = classification_metrics(val$Typing, predictions),
+    metrics = classification_metrics(val$Typing, predictions, val$Secondary.Type, val$Primary.Type),
     classes = classes,
     predictors = predictors,
     class_weights = weights[classes],
@@ -343,7 +437,7 @@ random_search_rf <- function(train, val, n_trials = 20L, n_tree = 500L,
   if (!is.data.frame(train) || !"Typing" %in% names(train)) {
     stop("train deve ser um data frame com o alvo Typing.")
   }
-  n_predictors <- length(setdiff(names(train), "Typing"))
+  n_predictors <- length(setdiff(names(train), c("Typing", "Primary.Type", "Secondary.Type")))
   if (n_predictors == 0L) stop("O treino deve conter atributos preditores.")
   if (is.null(mtry_values)) mtry_values <- seq_len(n_predictors)
   if (!positive_integers(mtry_values) || any(mtry_values > n_predictors)) {
@@ -376,7 +470,8 @@ random_search_rf <- function(train, val, n_trials = 20L, n_tree = 500L,
       trial = i, n_tree = n_tree, mtry = candidates$mtry[i],
       min_node_size = candidates$min_node_size[i],
       use_class_weights = use_class_weights,
-      accuracy = result$metrics$accuracy, f1_macro = result$metrics$f1_macro,
+      accuracy = result$metrics$accuracy, accuracy_any_type = result$metrics$accuracy_any_type,
+      f1_macro = result$metrics$f1_macro,
       recall_macro = result$metrics$recall_macro
     )
     if (is.null(best_result) || result$metrics$f1_macro > best_result$metrics$f1_macro ||
@@ -442,7 +537,7 @@ gradient_boosting <- function(train, val, n_tree = 500L, depth = 3L,
   if (!is.null(early_stopping_rounds) && !valid_integer(early_stopping_rounds)) {
     stop("early_stopping_rounds deve ser NULL ou um inteiro positivo.")
   }
-  predictors <- setdiff(names(train), "Typing")
+  predictors <- setdiff(names(train), c("Typing", "Primary.Type", "Secondary.Type"))
   if (length(predictors) == 0L || !all(predictors %in% names(val)) ||
       !all(vapply(train[predictors], is.numeric, logical(1))) ||
       !all(vapply(val[predictors], is.numeric, logical(1)))) {
@@ -539,7 +634,7 @@ gradient_boosting <- function(train, val, n_tree = 500L, depth = 3L,
     model = model,
     predictions = predictions,
     probabilities = probabilities,
-    metrics = classification_metrics(val$Typing, predictions),
+    metrics = classification_metrics(val$Typing, predictions, val$Secondary.Type, val$Primary.Type),
     classes = classes,
     predictors = predictors,
     best_iteration = best_iteration,
@@ -614,7 +709,8 @@ random_search_gb <- function(train, val, n_trials = 20L, n_tree = 1500L,
     results[[i]] <- data.frame(
       candidates[i, ], max_rounds = n_tree, best_iteration = result$best_iteration,
       use_class_weights = use_class_weights,
-      accuracy = result$metrics$accuracy, f1_macro = result$metrics$f1_macro,
+      accuracy = result$metrics$accuracy, accuracy_any_type = result$metrics$accuracy_any_type,
+      f1_macro = result$metrics$f1_macro,
       recall_macro = result$metrics$recall_macro
     )
     if (is.null(best_result) || result$metrics$f1_macro > best_result$metrics$f1_macro ||
@@ -690,7 +786,7 @@ adaboost <- function(train, val, n_tree = 200L, depth = 1L, lr = 1,
       seed < 1 || seed > .Machine$integer.max || seed != floor(seed)) {
     stop("seed deve ser um inteiro positivo válido para set.seed.")
   }
-  predictors <- setdiff(names(train), "Typing")
+  predictors <- setdiff(names(train), c("Typing", "Primary.Type", "Secondary.Type"))
   if (length(predictors) == 0L || !all(predictors %in% names(val)) ||
       !all(vapply(train[predictors], is.numeric, logical(1))) ||
       !all(vapply(val[predictors], is.numeric, logical(1)))) {
@@ -786,7 +882,7 @@ adaboost <- function(train, val, n_tree = 200L, depth = 1L, lr = 1,
     model = model,
     predictions = predictions,
     probabilities = probabilities,
-    metrics = classification_metrics(val$Typing, predictions),
+    metrics = classification_metrics(val$Typing, predictions, val$Secondary.Type, val$Primary.Type),
     classes = classes,
     predictors = predictors,
     best_iteration = best_iteration,
@@ -865,7 +961,8 @@ random_search_ada <- function(train, val, n_trials = 20L, n_tree = 500L,
     results[[i]] <- data.frame(
       candidates[i, ], max_rounds = n_tree, best_iteration = result$best_iteration,
       use_class_weights = use_class_weights,
-      accuracy = result$metrics$accuracy, f1_macro = result$metrics$f1_macro,
+      accuracy = result$metrics$accuracy, accuracy_any_type = result$metrics$accuracy_any_type,
+      f1_macro = result$metrics$f1_macro,
       recall_macro = result$metrics$recall_macro
     )
     if (is.null(best_result) || result$metrics$f1_macro > best_result$metrics$f1_macro ||

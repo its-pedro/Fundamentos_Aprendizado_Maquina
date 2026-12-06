@@ -5,11 +5,16 @@ if (!requireNamespace("dplyr", quietly = TRUE)) install.packages("dplyr")
 # Transforma os dois tipos em linhas de Typing, descartando tipos ausentes/vazios.
 # Com unique = TRUE, mantém apenas a linha do tipo primário de cada registro.
 # Com unique = FALSE (padrão), mantém uma linha por tipo primário/secundário.
+# Primary.Type e Secondary.Type preservam os tipos para avaliação, não como entradas.
 load_data <- function(path_data, unique = FALSE) {
   if (!is.logical(unique) || length(unique) != 1L || is.na(unique)) {
     stop("unique deve ser TRUE ou FALSE.")
   }
   data <- read.csv(path_data) |>
+    dplyr::mutate(
+      Primary.Type = Primary.Typing,
+      Secondary.Type = dplyr::na_if(Secondary.Typing, "")
+    ) |>
     tidyr::pivot_longer(
                         cols = c("Primary.Typing", "Secondary.Typing"),
                         names_to = "Origin.Typing",

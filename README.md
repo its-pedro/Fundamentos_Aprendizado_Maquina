@@ -50,10 +50,13 @@ na inicialização de `R/modelos.R`.
 1. **Leitura:** mantém apenas Pokémon com `Form == "Base"` e tipos preenchidos.
    Na configuração atual, `unique = TRUE` mantém somente o tipo primário como
    alvo `Typing`. Com `FALSE`, tipos primário e secundário viram linhas separadas.
+   `Primary.Type` e `Secondary.Type` preservam os tipos reais como informações
+   auxiliares para avaliação, sem serem usadas como entradas dos modelos.
 2. **Partição por geração:** atualmente, gerações 1–7 formam o treino, geração 8
    a validação e geração 9 o teste. A divisão avalia a generalização para gerações
    posteriores; não é uma divisão aleatória estratificada.
-3. **Preparação:** seleciona os sete atributos e `Typing`, que é um fator.
+3. **Preparação:** seleciona os sete atributos, `Typing` (fator) e os tipos
+   auxiliares. Os modelos excluem explicitamente os tipos auxiliares dos preditores.
    A normalização Z-score usa média e desvio padrão calculados apenas no treino.
 4. **Busca:** Random Forest avalia 10 configurações; AdaBoost e Gradient Boosting
    avaliam 20 cada. A escolha usa F1 macro, com acurácia como desempate.
@@ -98,16 +101,40 @@ conjunto de treino + validação. Validação, teste e métricas não são ponde
 
 ## Resultados
 
-A avaliação apresenta acurácia, F1 macro e recall macro. Também são gerados:
+A avaliação apresenta duas acurácias lado a lado:
+
+- `Accuracy_primary`: exige acertar o tipo primário.
+- `Accuracy_any_type`: aceita o tipo primário ou o secundário, quando existir.
+  Por exemplo, prever `fairy` para Primarina (`water/fairy`) conta como acerto
+  apenas nesta segunda métrica.
+
+O treinamento continua tendo apenas `Typing` como alvo primário: não é uma
+classificação multirrótulo. F1 macro, recall macro, matriz de confusão e ROC/AUC
+originais continuam avaliando o tipo primário. A seleção de hiperparâmetros continua usando
+F1 macro do primário, com a acurácia do primário como desempate.
+
+Também são gerados:
 
 - `model_metrics_final.csv` e `model_metrics_final.png`: tabela comparativa das
-  métricas finais dos três modelos no teste.
+  métricas finais dos três modelos no teste, incluindo as duas acurácias.
+- `model_metrics_validacao.csv` e `.png`: a mesma comparação na validação.
 - `confusion_<modelo>_teste.png`: matriz de confusão com contagens; linhas são
   tipos reais e colunas são tipos previstos.
 - `roc_<modelo>_teste.png`: curvas ROC de cada tipo contra os demais
   (*one-vs-rest*), com a paleta Paired.
 - `auc_<modelo>_teste.csv`: AUC por tipo. Classes sem exemplos positivos ou
   negativos no teste recebem `NA`.
+- `roc_<modelo>_teste_any_type.png` e `auc_<modelo>_teste_any_type.csv`:
+  ROC/AUC complementares, considerando positivo um Pokémon que tenha o tipo
+  como primário ou secundário. Tipos sem escore disponível recebem AUC `NA`.
+- `confusion_<modelo>_teste_any_type.png` e `.csv`: painel de matrizes binárias
+  e contagens TP, FP, FN e TN por tipo, considerando os dois tipos reais.
+
+Nas matrizes binárias, o modelo ainda prevê somente uma classe. Para Primarina,
+prever `fairy` gera um TP de fairy, mas também um FN de water, que não foi previsto.
+Isso mede o reconhecimento de cada tipo; a acurácia `Accuracy_any_type`, por sua
+vez, considera essa previsão um acerto completo por Pokémon. Assim, as matrizes
+complementares não devem ser interpretadas como uma matriz multiclasse única.
 
 A AUC macro mostrada no gráfico considera as classes com
 AUC válida. Os identificadores dos arquivos são `random_forest`, `adaboost` e
